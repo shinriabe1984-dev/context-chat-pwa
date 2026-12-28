@@ -98,6 +98,7 @@
     await window.ContextDB.open();
 
     contextCache = await window.ContextDB.getMeta('masterContextCache');
+    if (contextCache && contextCache.scope !== await cacheScope()) contextCache = null;
     await reloadThreads();
 
     if (threads.length > 0) {
@@ -566,6 +567,31 @@
     await requestAssistantReply(userMsg, prior);
   }
 
+  let refreshJob = null;
+  async function cacheScope() {
+    const bytes = new TextEncoder().encode(JSON.stringify([settings.gasUrl,settings.apiToken,settings.maxContextChars]));
+    return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))).join('.');
+  }
+  function refreshContextCache(feedback) {
+    if (!refreshJob) refreshJob = fetchContext(feedback).finally(() => {refreshJob = null;});
+    return refreshJob;
+  }
+  async function fastContext() {
+    const scope = await cacheScope();
+    const fresh = () => contextCache?.scope === scope &&
+      Date.now() - Date.parse(contextCache.fetchedAt) < 1800000;
+    if (!fresh()) await refreshContextCache(false);
+    if (!fresh()) return null;
+    return contextCache;
+  }
+  function queueSync() {
+    setTimeout(() => {
+      if (!canAutoSyncNow().ok) return;
+      if (isSyncing || isSending) return queueSync();
+      syncPendingLogs({auto:true});
+    }, 1200);
+  }
+
   async function requestAssistantReply(userMsg, priorHistory) {
     if (!isConfigured()) {
       showToast('端末に保存しました（GAS設定後に返信・同期できます）');
@@ -580,13 +606,22 @@
     el.btnSend.disabled = true;
     appendTypingIndicator();
 
-    const syncDecision = canAutoSyncNow();
-    const persistLog = syncDecision.ok; // Wi-Fiのみ設定時はセルラー中にログをDrive送信せずpending保持
-
+    const provider = 'gemini';
+    const fast = $('engine').value === 'gemini';
+    const threadId = userMsg.threadId;
+    const useContext = Boolean(settings.useContext);
+    const connection = [settings.gasUrl,settings.apiToken];
+    const start = performance.now();
+    $('engine').disabled = true;
+    $('latency').textContent = '応答待ち…';
     try {
-      const thread = await window.ContextDB.getThread(currentThreadId);
-      const res = await callGas('chat', {
-        threadId: currentThreadId,
+      const thread = await window.ContextDB.getThread(threadId);
+      const cache = fast && useContext ? await fastContext() : null;
+      if (settings.gasUrl !== connection[0] || settings.apiToken !== connection[1]) throw Error('接続設定が変更されました');
+      const cachedRequest = fast && (!useContext || cache);
+      const res = await callGas(cachedRequest ? 'fastChatV1' : 'chat', {
+        ...(cachedRequest ? {provider,contextText:cache?.text || ''} : {}),
+        threadId,
         threadTitle: thread ? thread.title : userMsg.text.slice(0, 36),
         messages: priorHistory,
         userMessage: {
@@ -595,14 +630,17 @@
           text: userMsg.text,
           ts: userMsg.ts
         },
-        useContext: Boolean(settings.useContext),
-        persistLog,
+        useContext,
+        persistLog: false,
         modelOverride: (settings.modelOverride || '').trim(),
         maxContextChars: Number(settings.maxContextChars) || 30000,
         source: 'pwa_chat'
       });
 
       const asstRaw = res.assistantMessage || {};
+      if (!asstRaw.text || (cachedRequest && res.provider !== provider)) throw Error('GASの応答が不正です。追加コードとデプロイを確認してください');
+      $('latency').textContent = '全体 ' + ((performance.now()-start)/1000).toFixed(1) + '秒' +
+        (Number.isFinite(res.apiMs) ? ' / AI ' + (res.apiMs/1000).toFixed(1) + '秒' : '');
       const persistedSet = new Set(res.persistedIds || []);
       const userSynced = persistedSet.has(userMsg.id);
       const asstSynced = persistedSet.has(asstRaw.id);
@@ -614,7 +652,7 @@
 
       const asstMsg = await window.ContextDB.addMessage({
         id: asstRaw.id,
-        threadId: currentThreadId,
+        threadId,
         role: 'model',
         text: asstRaw.text || '',
         ts: asstRaw.ts || new Date().toISOString(),
@@ -622,19 +660,22 @@
         source: 'pwa_chat',
         syncStatus: asstSynced ? 'synced' : 'pending'
       });
-      currentMessages.push(asstMsg);
+      if (currentThreadId === threadId) currentMessages.push(asstMsg);
+      queueSync();
 
-      if (res.contextTruncated) {
+      if (res.contextTruncated || cache?.truncated) {
         showToast('Master Contextが上限を超えたため一部省略して参照しました');
-      } else if (!persistLog && settings.wifiOnly) {
+      } else if (!canAutoSyncNow().ok && settings.wifiOnly && settings.autoSync) {
         showToast('Wi-Fi接続待ちのためログは端末に保持しました');
       }
     } catch (err) {
       await window.ContextDB.updateMessage(userMsg.id, { syncStatus: 'error', errorText: err.message });
+      $('latency').textContent = '送信失敗';
       userMsg.syncStatus = 'error';
       userMsg.errorText = err.message;
       showToast('送信エラー: ' + err.message);
     } finally {
+      $('engine').disabled = false;
       removeTypingIndicator();
       isSending = false;
       el.btnSend.disabled = false;
@@ -666,6 +707,7 @@
     }
 
     const pending = await window.ContextDB.getPendingMessages();
+    if (isSyncing || isSending) {if (!isAuto) showToast('応答・同期の完了後にお試しください'); return {ok:false,skipped:'busy'};}
     if (pending.length === 0) {
       if (!isAuto) showToast('未同期のログはありません');
       await updateUIStatus();
@@ -693,7 +735,7 @@
           source: m.source || 'pwa_chat'
         }));
 
-        const res = await callGas('syncLogs', { logs: batch });
+        const res = await callGas('syncLogs', { logs: batch, includePendingCount: false });
         const doneIds = (res.acceptedIds || []).concat(res.skippedIds || []);
         await window.ContextDB.markMessagesSynced(doneIds);
         totalSynced += doneIds.length;
@@ -718,7 +760,7 @@
     }
   }
 
-  async function refreshContextCache(showFeedback) {
+  async function fetchContext(showFeedback) {
     if (!isConfigured()) {
       if (showFeedback) showToast('先に GAS URL とトークンを設定してください');
       return;
@@ -728,8 +770,10 @@
       return;
     }
     try {
+      const scope = await cacheScope();
       const res = await callGas('getContext', { maxContextChars: Number(settings.maxContextChars) || 30000 });
-      contextCache = {
+      if (scope !== await cacheScope()) return;
+      contextCache = {scope,
         text: res.text || '',
         charCount: res.charCount || 0,
         returnedCharCount: res.returnedCharCount || 0,
@@ -753,7 +797,7 @@
   }
 
   function maybeRefreshContextCache() {
-    if (!navigator.onLine || !isConfigured()) return;
+    if (!navigator.onLine || !isConfigured() || !settings.useContext) return;
     if (settings.wifiOnly) {
       const c = getConnectionInfo();
       if (c.supported && c.type !== 'wifi' && c.type !== 'ethernet') return;
@@ -791,6 +835,7 @@
   }
 
   function readSettingsFormIntoState() {
+    const previous = settings;
     settings = {
       gasUrl: el.cfgGasUrl.value.trim(),
       apiToken: el.cfgApiToken.value.trim(),
@@ -803,6 +848,7 @@
       theme: el.cfgTheme.value || 'auto',
       enterToSend: el.cfgEnterToSend.checked
     };
+    if (['gasUrl','apiToken','maxContextChars'].some(k => settings[k] !== previous[k])) contextCache = null;
     saveSettingsToLocal();
     applyTheme();
     updateUIStatus();
@@ -1003,6 +1049,9 @@
       showToast(settings.useContext ? 'Master Context 注入: ON' : 'Master Context 注入: OFF');
     });
 
+    $('engine').onchange = () => {
+      $('latency').textContent = '';
+    };
     el.btnSend.addEventListener('click', handleSend);
     el.composerInput.addEventListener('input', autoResizeTextarea);
     el.composerInput.addEventListener('keydown', (e) => {
