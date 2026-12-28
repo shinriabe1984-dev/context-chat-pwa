@@ -82,6 +82,12 @@
       <div class="composer-area">
         <div class="composer-inner">
           <div class="engine"><select id="engine" aria-label="回答するAI"><option value="gemini">Gemini（高速）</option><option value="legacy">Gemini（従来）</option></select><small id="latency" aria-live="polite"></small></div>
+          <details id="neonPanel" style="margin:5px 0;font-size:13px">
+            <summary style="cursor:pointer">Neon を使う（AI Studio）</summary>
+            <p>入力文だけをコピーし、別画面に貼り付けてください。履歴・記憶は自動送信されません。Pro アカウントで API キー未選択のまま利用してください。</p>
+            <button type="button" class="chip-toggle" id="copyDraft">入力文をコピー</button>
+            <a style="color:inherit;margin-left:8px" href="https://aistudio.google.com/prompts/new_chat?model=gemini-4-neon" target="_blank" rel="noopener noreferrer">Neon を開く ↗</a>
+          </details>
           <div class="composer-tools">
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
               <button id="btnToggleContext" class="chip-toggle on" type="button">Context: ON</button>
@@ -135,8 +141,7 @@
         <section class="settings-section">
           <h3>2. モデル & マスターコンテキスト</h3>
           <div class="field">
-            <label for="cfgModelOverride">Geminiのモデル上書き（両モード共通、空欄ならGAS側の既定）</label>
-            <input id="cfgModelOverride" type="text" placeholder="例: gemini-helium / gemini-3.5-flash-lite" autocomplete="off" />
+            <div class="hint">会話は Flash-Lite を使用します。Neon は入力欄の上から AI Studio で開けます。</div>
           </div>
           <div class="toggle-row">
             <span>『Gemini_Master_Context』を会話へ自動注入</span>
@@ -220,6 +225,6 @@
 
   <script src="./db.js"></script>
   <script src="./markdown.js"></script>
-  <script src="./app.js?v=gemini2"></script>
+  <script src="./app.js?v=gemini4"></script>
 </body>
 </html>
