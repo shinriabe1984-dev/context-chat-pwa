@@ -734,7 +734,7 @@
           source: m.source || 'pwa_chat'
         }));
 
-        const res = await callGas('syncLogs', { logs: batch });
+        const res = await callGas('syncLogs', { logs: batch, includePendingCount: false });
         const doneIds = (res.acceptedIds || []).concat(res.skippedIds || []);
         await window.ContextDB.markMessagesSynced(doneIds);
         totalSynced += doneIds.length;

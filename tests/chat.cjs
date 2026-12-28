@@ -4,62 +4,70 @@ const { chromium } = require("playwright"),
   fs = require("fs");
 (async () => {
   const env = {
-    ContentService: {
-      createTextOutput: (t) => ({ setMimeType: () => JSON.parse(t) }),
-      MimeType: {},
+    DEFAULTS: { TIMEZONE: "Asia/Tokyo" },
+    SYSTEM_BASE_PROMPT: "base",
+    Utilities: {
+      getUuid: () => crypto.randomUUID(),
+      formatDate: () => "2026-12-29 05:00",
     },
     PropertiesService: {
       getScriptProperties: () => ({
-        getProperties: () => ({
-          API_TOKEN: "mock",
-          GEMINI_API_KEY: "x",
-          OPENAI_API_KEY: "x",
-          FAST_GEMINI_MODEL: "gem",
-          OPENAI_MODEL: "gpt",
-        }),
+        getProperty: (k) => ({ OPENAI_API_KEY: "x", OPENAI_MODEL: "gpt" })[k],
       }),
     },
-    Utilities: { getUuid: () => crypto.randomUUID() },
-    legacyDoPost: () => ({ legacy: true }),
+    positiveIntOr_: (v, d) => v || d,
+    trimContextText_: (text, n) => ({
+      text: text.slice(0, n),
+      truncated: text.length > n,
+    }),
+    sanitizeModelName_: (v) => v || "",
+    normalizeGeminiContents_: (messages, t) =>
+      messages
+        .concat([{ role: "user", text: t }])
+        .map((m) => ({ role: m.role, parts: [{ text: m.text }] })),
+    callGemini_: (cfg, opts) => {
+      env.last = opts;
+      return { model: opts.model, text: "Gem replies" };
+    },
     UrlFetchApp: {
       fetch: (url, opt) => {
-        const body = JSON.parse(opt.payload);
-        env.last = body;
+        env.last = JSON.parse(opt.payload);
         return {
           getResponseCode: () => 200,
           getContentText: () =>
-            JSON.stringify(
-              body.input
-                ? {
-                    status: "completed",
-                    output: [
-                      {
-                        type: "message",
-                        content: [{ type: "output_text", text: "GPT replies" }],
-                      },
-                    ],
-                  }
-                : {
-                    candidates: [
-                      {
-                        content: {
-                          parts: [
-                            { thought: true, text: "hidden" },
-                            { text: "Gem replies" },
-                          ],
-                        },
-                      },
-                    ],
-                  },
-            ),
+            JSON.stringify({
+              status: "completed",
+              output: [
+                {
+                  type: "message",
+                  content: [{ type: "output_text", text: "GPT replies" }],
+                },
+              ],
+            }),
         };
       },
     },
   };
   vm.runInNewContext(fs.readFileSync("gas/FastChat.gs", "utf8"), env);
-  const post = (q) => env.doPost({ postData: { contents: JSON.stringify(q) } });
-  assert(post({ action: "syncLogs" }).legacy);
-  assert(!post({ action: "fastChatV1", token: "bad" }).ok);
+  const post = (q) =>
+    env.handleFastChat_(
+      { geminiApiKey: "x", chatModel: "default", maxContextChars: 30000 },
+      q,
+    );
+  const req = {
+    provider: "gemini",
+    userMessage: { text: "question" },
+    messages: [],
+    useContext: true,
+    contextText: "abcdef",
+    maxContextChars: 3,
+    modelOverride: "override",
+  };
+  assert(post(req).contextTruncated);
+  assert.equal(env.last.model, "override");
+  assert(!post({ ...req, provider: "unknown" }).ok);
+  assert(!post({ ...req, messages: [{ role: "system", text: "x" }] }).ok);
+  assert(!post({ ...req, provider: "openai", userMessage: null }).ok);
   const b = await chromium.launch({
     executablePath: process.env.CHROMIUM_PATH || undefined,
   });
@@ -113,12 +121,21 @@ const { chromium } = require("playwright"),
       await p.getByText(t, { exact: true }).first().waitFor();
     };
     await ask("gemini", "Gem replies");
+    assert.equal(env.last.model, "default");
+    assert(env.last.systemText.includes("base"));
+    assert(env.last.systemText.includes("JST"));
     assert(env.last.contents[0].parts[0].text.includes("Memory"));
     assert(!calls.some((c) => c.action === "syncLogs"));
     await p.waitForTimeout(1550);
     assert.equal(await p.evaluate(() => ContextDB.getPendingCount()), 2);
     fail = false;
     await ask("openai", "GPT replies");
+    assert.strictEqual(env.last.store, false);
+    assert(env.last.instructions.includes("JST"));
+    assert.strictEqual(
+      calls.find((c) => c.action === "syncLogs").includePendingCount,
+      false,
+    );
     assert.equal(env.last.input[1].content, "Gem replies");
     assert.equal(env.last.input[1].role, "assistant");
     assert.equal(calls.filter((c) => c.action === "getContext").length, 1);
