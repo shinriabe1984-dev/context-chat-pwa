@@ -517,7 +517,17 @@
   }
 
   /* ---------------- 送信・応答処理 ---------------- */
+  function appendLatest(m) {
+    const last = el.messagesInner.lastElementChild;
+    if (currentMessages.length === 1) el.messagesInner.replaceChildren();
+    else if (el.messagesInner.childElementCount !== currentMessages.length - 1 ||
+             last?.dataset.msgId !== currentMessages.at(-2).id) return renderMessages();
+    el.messagesInner.appendChild(buildMessageNode(m));
+    scrollToBottom();
+  }
+
   async function handleSend() {
+    const sentAt = performance.now();
     const text = el.composerInput.value.trim();
     if (!text || isSending) return;
 
@@ -548,11 +558,10 @@
       syncStatus: 'pending'
     });
     currentMessages.push(userMsg);
-    renderMessages();
-    await reloadThreads();
-    await updateUIStatus();
-
-    await requestAssistantReply(userMsg, priorHistory);
+    appendLatest(userMsg);
+    // Start the request before scanning the local message store.
+    const reply = requestAssistantReply(userMsg, priorHistory, sentAt);
+    await Promise.all([reply, reloadThreads(), updateUIStatus()]);
   }
 
   async function retryUserMessage(userMsg) {
@@ -592,7 +601,7 @@
     }, 1200);
   }
 
-  async function requestAssistantReply(userMsg, priorHistory) {
+  async function requestAssistantReply(userMsg, priorHistory, sentAt = performance.now()) {
     if (!isConfigured()) {
       showToast('端末に保存しました（GAS設定後に返信・同期できます）');
       return;
@@ -611,7 +620,8 @@
     const threadId = userMsg.threadId;
     const useContext = Boolean(settings.useContext);
     const connection = [settings.gasUrl,settings.apiToken];
-    const start = performance.now();
+    let latest = null;
+    let aiMs;
     $('engine').disabled = true;
     $('latency').textContent = '応答待ち…';
     try {
@@ -639,8 +649,7 @@
 
       const asstRaw = res.assistantMessage || {};
       if (!asstRaw.text || (cachedRequest && res.provider !== provider)) throw Error('GASの応答が不正です。追加コードとデプロイを確認してください');
-      $('latency').textContent = '全体 ' + ((performance.now()-start)/1000).toFixed(1) + '秒' +
-        (Number.isFinite(res.apiMs) ? ' / AI ' + (res.apiMs/1000).toFixed(1) + '秒' : '');
+      aiMs = res.apiMs;
       const persistedSet = new Set(res.persistedIds || []);
       const userSynced = persistedSet.has(userMsg.id);
       const asstSynced = persistedSet.has(asstRaw.id);
@@ -660,7 +669,7 @@
         source: 'pwa_chat',
         syncStatus: asstSynced ? 'synced' : 'pending'
       });
-      if (currentThreadId === threadId) currentMessages.push(asstMsg);
+      if (currentThreadId === threadId) { currentMessages.push(asstMsg); latest = asstMsg; }
       queueSync();
 
       if (res.contextTruncated || cache?.truncated) {
@@ -679,7 +688,11 @@
       removeTypingIndicator();
       isSending = false;
       el.btnSend.disabled = false;
-      renderMessages();
+      if (latest) {
+        appendLatest(latest);
+        $('latency').textContent = '全体 ' + ((performance.now()-sentAt)/1000).toFixed(1) + '秒' +
+          (Number.isFinite(aiMs) ? ' / AI ' + (aiMs/1000).toFixed(1) + '秒' : '');
+      } else renderMessages();
       await reloadThreads();
       await updateUIStatus();
     }
