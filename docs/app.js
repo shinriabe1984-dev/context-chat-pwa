@@ -1,0 +1,1110 @@
+/* Context Chat PWA メインアプリケーション */
+(function () {
+  const SETTINGS_KEY = 'ctx_chat_settings_v1';
+  const SYNC_BATCH_SIZE = 50;
+
+  const isTouchLike = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+
+  const DEFAULT_SETTINGS = {
+    gasUrl: '',
+    apiToken: '',
+    modelOverride: '',
+    useContext: true,
+    maxContextChars: 30000,
+    maxHistoryMessages: 24,
+    autoSync: true,
+    wifiOnly: false,
+    theme: 'auto',
+    enterToSend: !isTouchLike
+  };
+
+  let settings = loadSettings();
+  let threads = [];
+  let pendingByThread = {};
+  let currentThreadId = null;
+  let currentMessages = [];
+  let contextCache = null;
+  let isSending = false;
+  let isSyncing = false;
+  let searchQuery = '';
+  let toastTimer = null;
+
+  const $ = (id) => document.getElementById(id);
+
+  const el = {
+    sidebar: $('sidebar'),
+    backdrop: $('backdrop'),
+    btnMenu: $('btnMenu'),
+    btnCloseSidebar: $('btnCloseSidebar'),
+    btnNewChat: $('btnNewChat'),
+    btnHeaderNew: $('btnHeaderNew'),
+    searchInput: $('searchInput'),
+    threadList: $('threadList'),
+    sidebarSyncText: $('sidebarSyncText'),
+    btnSidebarSync: $('btnSidebarSync'),
+    btnOpenSettingsSide: $('btnOpenSettingsSide'),
+    btnOpenSettings: $('btnOpenSettings'),
+    btnBannerSetup: $('btnBannerSetup'),
+    btnThemeQuick: $('btnThemeQuick'),
+    headerTitle: $('headerTitle'),
+    btnStatusPill: $('btnStatusPill'),
+    statusPillText: $('statusPillText'),
+    setupBanner: $('setupBanner'),
+    messagesScroll: $('messagesScroll'),
+    messagesInner: $('messagesInner'),
+    btnToggleContext: $('btnToggleContext'),
+    contextMetaHint: $('contextMetaHint'),
+    networkHint: $('networkHint'),
+    composerInput: $('composerInput'),
+    btnSend: $('btnSend'),
+    settingsModal: $('settingsModal'),
+    btnCloseSettings: $('btnCloseSettings'),
+    btnCancelSettings: $('btnCancelSettings'),
+    btnSaveSettings: $('btnSaveSettings'),
+    cfgGasUrl: $('cfgGasUrl'),
+    cfgApiToken: $('cfgApiToken'),
+    btnToggleToken: $('btnToggleToken'),
+    btnPing: $('btnPing'),
+    pingResult: $('pingResult'),
+    cfgModelOverride: $('cfgModelOverride'),
+    cfgUseContext: $('cfgUseContext'),
+    cfgMaxContextChars: $('cfgMaxContextChars'),
+    cfgMaxHistory: $('cfgMaxHistory'),
+    btnRefreshContext: $('btnRefreshContext'),
+    btnTogglePreview: $('btnTogglePreview'),
+    contextPreview: $('contextPreview'),
+    cfgAutoSync: $('cfgAutoSync'),
+    cfgWifiOnly: $('cfgWifiOnly'),
+    btnManualSync: $('btnManualSync'),
+    btnRunSummary: $('btnRunSummary'),
+    syncDiag: $('syncDiag'),
+    storageInfo: $('storageInfo'),
+    btnPersistStorage: $('btnPersistStorage'),
+    btnExportJson: $('btnExportJson'),
+    btnExportMd: $('btnExportMd'),
+    btnImportJson: $('btnImportJson'),
+    importFileInput: $('importFileInput'),
+    cfgTheme: $('cfgTheme'),
+    cfgEnterToSend: $('cfgEnterToSend'),
+    toast: $('toast')
+  };
+
+  /* ---------------- 初期化 ---------------- */
+  async function init() {
+    applyTheme();
+    bindEvents();
+    registerServiceWorker();
+    await requestStoragePersistence(false);
+    await window.ContextDB.open();
+
+    contextCache = await window.ContextDB.getMeta('masterContextCache');
+    await reloadThreads();
+
+    if (threads.length > 0) {
+      await selectThread(threads[0].id);
+    } else {
+      renderEmptyState();
+    }
+
+    updateUIStatus();
+    refreshStorageInfo();
+
+    // 起動時に未同期分を自動同期 & キャッシュ古ければ更新
+    if (isConfigured()) {
+      syncPendingLogs({ auto: true });
+      maybeRefreshContextCache();
+    }
+  }
+
+  function loadSettings() {
+    try {
+      const raw = localStorage.getItem(SETTINGS_KEY);
+      if (!raw) return Object.assign({}, DEFAULT_SETTINGS);
+      return Object.assign({}, DEFAULT_SETTINGS, JSON.parse(raw));
+    } catch (_) {
+      return Object.assign({}, DEFAULT_SETTINGS);
+    }
+  }
+
+  function saveSettingsToLocal() {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  }
+
+  function isConfigured() {
+    return Boolean(settings.gasUrl && settings.gasUrl.trim() && settings.apiToken && settings.apiToken.trim());
+  }
+
+  /* ---------------- テーマ ---------------- */
+  function applyTheme() {
+    let mode = settings.theme || 'auto';
+    if (mode === 'auto') {
+      mode = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    }
+    document.documentElement.setAttribute('data-theme', mode);
+  }
+
+  if (window.matchMedia) {
+    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+      if (settings.theme === 'auto') applyTheme();
+    });
+  }
+
+  /* ---------------- Service Worker & ストレージ永続化 ---------------- */
+  function registerServiceWorker() {
+    if (!('serviceWorker' in navigator)) return;
+    navigator.serviceWorker.register('./sw.js').then((reg) => {
+      reg.addEventListener('updatefound', () => {
+        const nw = reg.installing;
+        if (!nw) return;
+        nw.addEventListener('statechange', () => {
+          if (nw.state === 'installed' && navigator.serviceWorker.controller) {
+            showToast('新しいバージョンがあります。次回起動時に更新されます。');
+          }
+        });
+      });
+    }).catch(() => {});
+  }
+
+  async function requestStoragePersistence(showFeedback) {
+    if (!navigator.storage || typeof navigator.storage.persist !== 'function') {
+      if (showFeedback) showToast('このブラウザは永続化APIに非対応です');
+      return false;
+    }
+    try {
+      const granted = await navigator.storage.persist();
+      if (showFeedback) {
+        showToast(granted ? '端末ストレージの永続化が有効になりました' : '永続化はOS判断で保留中です（ホーム画面追加で保護されやすくなります）');
+      }
+      refreshStorageInfo();
+      return granted;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function refreshStorageInfo() {
+    try {
+      const pendingCount = await window.ContextDB.getPendingCount();
+      const persisted = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted() : null;
+      let usageLine = '';
+      if (navigator.storage && navigator.storage.estimate) {
+        const est = await navigator.storage.estimate();
+        const usedMb = ((est.usage || 0) / (1024 * 1024)).toFixed(2);
+        const quotaMb = est.quota ? ((est.quota / (1024 * 1024)).toFixed(0) + ' MB') : '不明';
+        usageLine = '使用量: ' + usedMb + ' MB / 上限目安: ' + quotaMb;
+      } else {
+        usageLine = '使用量API非対応';
+      }
+      const pLabel = persisted === true ? '保護済（persisted）' : (persisted === false ? '未保護（ホーム画面追加推奨）' : '不明');
+      el.storageInfo.textContent = usageLine + '\n永続化状態: ' + pLabel + ' / 未同期ログ: ' + pendingCount + '件';
+      el.storageInfo.style.whiteSpace = 'pre-line';
+    } catch (_) {
+      el.storageInfo.textContent = 'ストレージ情報を取得できませんでした。';
+    }
+  }
+
+  /* ---------------- ネットワーク / Wi-Fi 判定 ---------------- */
+  function getConnectionInfo() {
+    const conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection || null;
+    if (!conn) return { supported: false, type: null, saveData: false };
+    return {
+      supported: typeof conn.type === 'string' && conn.type.length > 0,
+      type: conn.type || null,
+      effectiveType: conn.effectiveType || null,
+      saveData: Boolean(conn.saveData)
+    };
+  }
+
+  function canAutoSyncNow() {
+    if (!navigator.onLine) return { ok: false, reason: 'オフライン' };
+    if (!isConfigured()) return { ok: false, reason: '未設定' };
+    if (!settings.autoSync) return { ok: false, reason: '自動同期OFF' };
+    if (!settings.wifiOnly) return { ok: true, reason: '' };
+
+    const c = getConnectionInfo();
+    if (c.saveData) return { ok: false, reason: 'データ節約中' };
+    if (!c.supported) return { ok: false, reason: 'Wi-Fi種別判定不可（手動同期）' };
+    if (c.type === 'wifi' || c.type === 'ethernet') return { ok: true, reason: '' };
+    return { ok: false, reason: 'Wi-Fi待機中 (' + c.type + ')' };
+  }
+
+  /* ---------------- GAS 通信ヘルパー ---------------- */
+  async function callGas(action, payload) {
+    if (!isConfigured()) {
+      throw new Error('GAS URL または APIトークンが未設定です。設定画面から入力してください。');
+    }
+    const url = settings.gasUrl.trim();
+    const body = Object.assign({ token: settings.apiToken.trim(), action }, payload || {});
+    // GAS Web App は CORS プリフライト非対応のため Content-Type は text/plain を使う
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(body),
+      redirect: 'follow'
+    });
+    const text = await res.text();
+    let json;
+    try {
+      json = JSON.parse(text);
+    } catch (_) {
+      throw new Error('GAS応答の解析に失敗しました (HTTP ' + res.status + '): ' + text.slice(0, 180));
+    }
+    if (!res.ok || !json.ok) {
+      throw new Error(json.error || ('GASエラー HTTP ' + res.status));
+    }
+    return json;
+  }
+
+  /* ---------------- UIステータス更新 ---------------- */
+  async function updateUIStatus() {
+    const pendingCount = await window.ContextDB.getPendingCount();
+    el.setupBanner.classList.toggle('hidden', isConfigured());
+
+    el.btnToggleContext.classList.toggle('on', Boolean(settings.useContext));
+    el.btnToggleContext.textContent = settings.useContext ? 'Context: ON' : 'Context: OFF';
+
+    if (contextCache && contextCache.fetchedAt) {
+      const dt = new Date(contextCache.fetchedAt);
+      const tStr = pad2(dt.getMonth() + 1) + '/' + pad2(dt.getDate()) + ' ' + pad2(dt.getHours()) + ':' + pad2(dt.getMinutes());
+      el.contextMetaHint.textContent = (contextCache.charCount || 0).toLocaleString() + '字 / ' + tStr + '取得';
+    } else {
+      el.contextMetaHint.textContent = 'キャッシュ未取得';
+    }
+
+    const conn = getConnectionInfo();
+    if (!navigator.onLine) {
+      el.networkHint.textContent = 'オフライン（端末保存）';
+    } else if (settings.wifiOnly && conn.supported) {
+      el.networkHint.textContent = 'Wi-Fi優先 (' + conn.type + ')';
+    } else if (settings.wifiOnly && !conn.supported) {
+      el.networkHint.textContent = 'Wi-Fi判定不可';
+    } else {
+      el.networkHint.textContent = '';
+    }
+
+    el.btnStatusPill.classList.remove('ok', 'warn', 'err');
+    if (!isConfigured()) {
+      el.btnStatusPill.classList.add('err');
+      el.statusPillText.textContent = '未設定';
+      el.sidebarSyncText.textContent = 'GAS未設定（未同期 ' + pendingCount + '件）';
+    } else if (!navigator.onLine) {
+      el.btnStatusPill.classList.add('warn');
+      el.statusPillText.textContent = pendingCount > 0 ? 'オフライン (' + pendingCount + ')' : 'オフライン';
+      el.sidebarSyncText.textContent = 'オフライン（未同期 ' + pendingCount + '件）';
+    } else if (isSyncing) {
+      el.btnStatusPill.classList.add('warn');
+      el.statusPillText.textContent = '同期中...';
+      el.sidebarSyncText.textContent = 'Driveへ送信中...';
+    } else if (pendingCount > 0) {
+      el.btnStatusPill.classList.add('warn');
+      el.statusPillText.textContent = '未同期 ' + pendingCount + '件';
+      el.sidebarSyncText.textContent = '未同期ログ ' + pendingCount + '件';
+    } else {
+      el.btnStatusPill.classList.add('ok');
+      el.statusPillText.textContent = '同期済';
+      el.sidebarSyncText.textContent = '全ログ同期済';
+    }
+  }
+
+  /* ---------------- スレッド管理 ---------------- */
+  async function reloadThreads() {
+    threads = await window.ContextDB.searchThreads(searchQuery);
+    pendingByThread = await window.ContextDB.getPendingCountByThread();
+    renderThreadList();
+  }
+
+  function renderThreadList() {
+    el.threadList.innerHTML = '';
+    if (threads.length === 0) {
+      const p = document.createElement('div');
+      p.className = 'hint';
+      p.style.padding = '12px';
+      p.style.textAlign = 'center';
+      p.textContent = searchQuery ? '該当する履歴がありません' : 'まだ会話がありません';
+      el.threadList.appendChild(p);
+      return;
+    }
+
+    for (const t of threads) {
+      const item = document.createElement('div');
+      item.className = 'thread-item' + (t.id === currentThreadId ? ' active' : '');
+      item.setAttribute('data-thread-id', t.id);
+
+      const meta = document.createElement('div');
+      meta.className = 'thread-meta';
+
+      const title = document.createElement('div');
+      title.className = 'thread-title';
+      title.textContent = t.title || '無題';
+
+      const sub = document.createElement('div');
+      sub.className = 'thread-sub';
+      sub.textContent = formatShortDate(t.updatedAt);
+
+      const pCount = pendingByThread[t.id] || 0;
+      if (pCount > 0) {
+        const badge = document.createElement('span');
+        badge.className = 'badge-mini';
+        badge.textContent = '未同期 ' + pCount;
+        sub.appendChild(badge);
+      }
+
+      meta.appendChild(title);
+      meta.appendChild(sub);
+
+      const actions = document.createElement('div');
+      actions.className = 'thread-actions';
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'icon-mini-btn';
+      delBtn.textContent = '🗑';
+      delBtn.title = '端末から削除';
+      delBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        if (!confirm('「' + (t.title || '無題') + '」をこの端末から削除しますか？\n（Google Driveに同期済のログは残ります）')) return;
+        await window.ContextDB.deleteThread(t.id);
+        if (currentThreadId === t.id) {
+          currentThreadId = null;
+          currentMessages = [];
+          renderEmptyState();
+          el.headerTitle.textContent = '新しい会話';
+        }
+        await reloadThreads();
+        await updateUIStatus();
+      });
+      actions.appendChild(delBtn);
+
+      item.appendChild(meta);
+      item.appendChild(actions);
+      item.addEventListener('click', () => {
+        selectThread(t.id);
+        closeSidebar();
+      });
+
+      el.threadList.appendChild(item);
+    }
+  }
+
+  async function selectThread(threadId) {
+    currentThreadId = threadId;
+    const t = await window.ContextDB.getThread(threadId);
+    el.headerTitle.textContent = t ? t.title : '会話';
+    currentMessages = await window.ContextDB.getMessagesByThread(threadId);
+    renderMessages();
+    renderThreadList();
+  }
+
+  function startNewChat() {
+    currentThreadId = null;
+    currentMessages = [];
+    el.headerTitle.textContent = '新しい会話';
+    renderEmptyState();
+    renderThreadList();
+    closeSidebar();
+    el.composerInput.focus();
+  }
+
+  /* ---------------- メッセージ描画 ---------------- */
+  function renderEmptyState() {
+    el.messagesInner.innerHTML = '';
+    const box = document.createElement('div');
+    box.className = 'empty-state';
+    box.innerHTML =
+      '<img src="./icons/icon-192.png" alt="" class="empty-icon" />' +
+      '<h2>自分専用のコンテキスト窓口</h2>' +
+      '<p>会話はまず端末（IndexedDB）に即保存され、同期された生ログを毎日24時にGoogle Driveの『Gemini_Master_Context』へ自動集約します。</p>' +
+      '<div class="starter-grid">' +
+      '<button type="button" class="starter-btn" data-prompt="今日の作業・決まったことのメモを残すから整理して。">今日の作業メモを残す<small>箇条書き・決定事項を抽出</small></button>' +
+      '<button type="button" class="starter-btn" data-prompt="今のマスターコンテキストに記録されている進行中の主要案件と次のアクションを箇条書きで確認させて。">進行中プロジェクト確認<small>Master Contextを参照</small></button>' +
+      '<button type="button" class="starter-btn" data-prompt="このアイデアを壁打ちしたい。メリット・リスク・最初の一手を率直に返して。">アイデア壁打ち<small>前提を踏まえて議論</small></button>' +
+      '<button type="button" class="starter-btn" data-prompt="後で思い返せるように、今から話す内容を事実とTODOに分けて記録して。">音声・独り言メモ整理<small>日次ログ化に最適</small></button>' +
+      '</div>';
+
+    box.querySelectorAll('.starter-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        el.composerInput.value = btn.getAttribute('data-prompt') || '';
+        autoResizeTextarea();
+        el.composerInput.focus();
+      });
+    });
+
+    el.messagesInner.appendChild(box);
+  }
+
+  function renderMessages() {
+    if (!currentMessages || currentMessages.length === 0) {
+      renderEmptyState();
+      return;
+    }
+    el.messagesInner.innerHTML = '';
+    for (const m of currentMessages) {
+      el.messagesInner.appendChild(buildMessageNode(m));
+    }
+    scrollToBottom();
+  }
+
+  function buildMessageNode(m) {
+    const row = document.createElement('div');
+    row.className = 'msg-row ' + (m.role === 'user' ? 'user' : 'model');
+    row.setAttribute('data-msg-id', m.id);
+
+    const bubble = document.createElement('div');
+    bubble.className = 'msg-bubble' + (m.role === 'model' ? ' md-body' : '');
+    if (m.role === 'model') {
+      bubble.innerHTML = window.renderMarkdown(m.text);
+    } else {
+      bubble.textContent = m.text;
+    }
+
+    const meta = document.createElement('div');
+    meta.className = 'msg-meta';
+
+    const timeEl = document.createElement('span');
+    timeEl.textContent = formatTime(m.ts);
+    meta.appendChild(timeEl);
+
+    if (m.role === 'model' && m.model) {
+      const modelEl = document.createElement('span');
+      modelEl.textContent = m.model;
+      meta.appendChild(modelEl);
+    }
+
+    const syncTag = document.createElement('span');
+    syncTag.className = 'msg-sync-tag ' + (m.syncStatus || 'pending');
+    syncTag.textContent = m.syncStatus === 'synced' ? '● 同期済' : (m.syncStatus === 'error' ? '● 未送信/失敗' : '● 未同期');
+    meta.appendChild(syncTag);
+
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'msg-action-btn';
+    copyBtn.textContent = 'コピー';
+    copyBtn.addEventListener('click', () => copyText(m.text));
+    meta.appendChild(copyBtn);
+
+    if (m.role === 'user' && m.syncStatus === 'error') {
+      const retryBtn = document.createElement('button');
+      retryBtn.type = 'button';
+      retryBtn.className = 'msg-action-btn retry';
+      retryBtn.textContent = '再送信';
+      retryBtn.addEventListener('click', () => retryUserMessage(m));
+      meta.appendChild(retryBtn);
+    }
+
+    row.appendChild(bubble);
+    row.appendChild(meta);
+    return row;
+  }
+
+  function appendTypingIndicator() {
+    const row = document.createElement('div');
+    row.className = 'msg-row model';
+    row.id = 'typingRow';
+    row.innerHTML = '<div class="typing-dots"><span></span><span></span><span></span></div>';
+    el.messagesInner.appendChild(row);
+    scrollToBottom();
+  }
+
+  function removeTypingIndicator() {
+    const node = document.getElementById('typingRow');
+    if (node) node.remove();
+  }
+
+  function scrollToBottom() {
+    requestAnimationFrame(() => {
+      el.messagesScroll.scrollTop = el.messagesScroll.scrollHeight;
+    });
+  }
+
+  /* ---------------- 送信・応答処理 ---------------- */
+  async function handleSend() {
+    const text = el.composerInput.value.trim();
+    if (!text || isSending) return;
+
+    el.composerInput.value = '';
+    autoResizeTextarea();
+
+    if (!currentThreadId) {
+      const title = text.replace(/\s+/g, ' ').slice(0, 36);
+      const t = await window.ContextDB.createThread(title);
+      currentThreadId = t.id;
+      el.headerTitle.textContent = t.title;
+      currentMessages = [];
+    }
+
+    // 送信前の直近履歴（今回追加するユーザー発言を除く）
+    const priorHistory = currentMessages
+      .filter((m) => m.role === 'user' || m.role === 'model')
+      .slice(-Math.max(2, Number(settings.maxHistoryMessages) || 24))
+      .map((m) => ({ role: m.role, text: m.text }));
+
+    // まず端末 IndexedDB に即時保存（ゼロロス）
+    const userMsg = await window.ContextDB.addMessage({
+      threadId: currentThreadId,
+      role: 'user',
+      text,
+      ts: new Date().toISOString(),
+      source: 'pwa_chat',
+      syncStatus: 'pending'
+    });
+    currentMessages.push(userMsg);
+    renderMessages();
+    await reloadThreads();
+    await updateUIStatus();
+
+    await requestAssistantReply(userMsg, priorHistory);
+  }
+
+  async function retryUserMessage(userMsg) {
+    if (isSending) return;
+    const idx = currentMessages.findIndex((m) => m.id === userMsg.id);
+    const prior = idx > 0
+      ? currentMessages.slice(0, idx).slice(-Math.max(2, Number(settings.maxHistoryMessages) || 24)).map((m) => ({ role: m.role, text: m.text }))
+      : [];
+    await window.ContextDB.updateMessage(userMsg.id, { syncStatus: 'pending', errorText: '' });
+    userMsg.syncStatus = 'pending';
+    renderMessages();
+    await requestAssistantReply(userMsg, prior);
+  }
+
+  async function requestAssistantReply(userMsg, priorHistory) {
+    if (!isConfigured()) {
+      showToast('端末に保存しました（GAS設定後に返信・同期できます）');
+      return;
+    }
+    if (!navigator.onLine) {
+      showToast('オフラインのため端末に保存しました。復帰後に同期できます。');
+      return;
+    }
+
+    isSending = true;
+    el.btnSend.disabled = true;
+    appendTypingIndicator();
+
+    const syncDecision = canAutoSyncNow();
+    const persistLog = syncDecision.ok; // Wi-Fiのみ設定時はセルラー中にログをDrive送信せずpending保持
+
+    try {
+      const thread = await window.ContextDB.getThread(currentThreadId);
+      const res = await callGas('chat', {
+        threadId: currentThreadId,
+        threadTitle: thread ? thread.title : userMsg.text.slice(0, 36),
+        messages: priorHistory,
+        userMessage: {
+          id: userMsg.id,
+          role: 'user',
+          text: userMsg.text,
+          ts: userMsg.ts
+        },
+        useContext: Boolean(settings.useContext),
+        persistLog,
+        modelOverride: (settings.modelOverride || '').trim(),
+        maxContextChars: Number(settings.maxContextChars) || 30000,
+        source: 'pwa_chat'
+      });
+
+      const asstRaw = res.assistantMessage || {};
+      const persistedSet = new Set(res.persistedIds || []);
+      const userSynced = persistedSet.has(userMsg.id);
+      const asstSynced = persistedSet.has(asstRaw.id);
+
+      if (userSynced) {
+        await window.ContextDB.markMessagesSynced([userMsg.id]);
+        userMsg.syncStatus = 'synced';
+      }
+
+      const asstMsg = await window.ContextDB.addMessage({
+        id: asstRaw.id,
+        threadId: currentThreadId,
+        role: 'model',
+        text: asstRaw.text || '',
+        ts: asstRaw.ts || new Date().toISOString(),
+        model: asstRaw.model || res.model || '',
+        source: 'pwa_chat',
+        syncStatus: asstSynced ? 'synced' : 'pending'
+      });
+      currentMessages.push(asstMsg);
+
+      if (res.contextTruncated) {
+        showToast('Master Contextが上限を超えたため一部省略して参照しました');
+      } else if (!persistLog && settings.wifiOnly) {
+        showToast('Wi-Fi接続待ちのためログは端末に保持しました');
+      }
+    } catch (err) {
+      await window.ContextDB.updateMessage(userMsg.id, { syncStatus: 'error', errorText: err.message });
+      userMsg.syncStatus = 'error';
+      userMsg.errorText = err.message;
+      showToast('送信エラー: ' + err.message);
+    } finally {
+      removeTypingIndicator();
+      isSending = false;
+      el.btnSend.disabled = false;
+      renderMessages();
+      await reloadThreads();
+      await updateUIStatus();
+    }
+  }
+
+  /* ---------------- 同期・コンテキスト取得 ---------------- */
+  async function syncPendingLogs(opts) {
+    const isAuto = opts && opts.auto;
+    if (isSyncing) return { ok: false, skipped: 'busy' };
+    if (isAuto) {
+      const check = canAutoSyncNow();
+      if (!check.ok) {
+        await updateUIStatus();
+        return { ok: false, skipped: check.reason };
+      }
+    } else {
+      if (!isConfigured()) {
+        showToast('先に設定画面で GAS URL とトークンを入力してください');
+        return { ok: false, skipped: 'unconfigured' };
+      }
+      if (!navigator.onLine) {
+        showToast('オフラインのため同期できません');
+        return { ok: false, skipped: 'offline' };
+      }
+    }
+
+    const pending = await window.ContextDB.getPendingMessages();
+    if (pending.length === 0) {
+      if (!isAuto) showToast('未同期のログはありません');
+      await updateUIStatus();
+      return { ok: true, count: 0 };
+    }
+
+    isSyncing = true;
+    await updateUIStatus();
+    let totalSynced = 0;
+
+    try {
+      const threadMap = {};
+      const allThreads = await window.ContextDB.listThreads();
+      for (const t of allThreads) threadMap[t.id] = t.title;
+
+      for (let i = 0; i < pending.length; i += SYNC_BATCH_SIZE) {
+        const batch = pending.slice(i, i + SYNC_BATCH_SIZE).map((m) => ({
+          id: m.id,
+          threadId: m.threadId,
+          threadTitle: threadMap[m.threadId] || '無題',
+          role: m.role,
+          text: m.text,
+          ts: m.ts,
+          model: m.model || '',
+          source: m.source || 'pwa_chat'
+        }));
+
+        const res = await callGas('syncLogs', { logs: batch });
+        const doneIds = (res.acceptedIds || []).concat(res.skippedIds || []);
+        await window.ContextDB.markMessagesSynced(doneIds);
+        totalSynced += doneIds.length;
+      }
+
+      await window.ContextDB.setMeta('lastSyncAt', new Date().toISOString());
+      // 表示中メッセージのバッジも更新
+      if (currentThreadId) {
+        currentMessages = await window.ContextDB.getMessagesByThread(currentThreadId);
+        renderMessages();
+      }
+      if (!isAuto) showToast(totalSynced + '件のログを Google Drive へ同期しました');
+      return { ok: true, count: totalSynced };
+    } catch (err) {
+      if (!isAuto) showToast('同期エラー: ' + err.message);
+      return { ok: false, error: err.message };
+    } finally {
+      isSyncing = false;
+      await reloadThreads();
+      await updateUIStatus();
+      refreshStorageInfo();
+    }
+  }
+
+  async function refreshContextCache(showFeedback) {
+    if (!isConfigured()) {
+      if (showFeedback) showToast('先に GAS URL とトークンを設定してください');
+      return;
+    }
+    if (!navigator.onLine) {
+      if (showFeedback) showToast('オフラインのため最新取得できません');
+      return;
+    }
+    try {
+      const res = await callGas('getContext', { maxContextChars: Number(settings.maxContextChars) || 30000 });
+      contextCache = {
+        text: res.text || '',
+        charCount: res.charCount || 0,
+        returnedCharCount: res.returnedCharCount || 0,
+        truncated: Boolean(res.truncated),
+        docName: res.docName || 'Gemini_Master_Context',
+        docUrl: res.docUrl || '',
+        lastUpdated: res.lastUpdated || '',
+        fetchedAt: new Date().toISOString()
+      };
+      await window.ContextDB.setMeta('masterContextCache', contextCache);
+      await updateUIStatus();
+      if (!el.contextPreview.classList.contains('hidden')) {
+        el.contextPreview.textContent = contextCache.text || '（空）';
+      }
+      if (showFeedback) {
+        showToast('コンテキストを更新しました（' + contextCache.charCount.toLocaleString() + '字）');
+      }
+    } catch (err) {
+      if (showFeedback) showToast('取得エラー: ' + err.message);
+    }
+  }
+
+  function maybeRefreshContextCache() {
+    if (!navigator.onLine || !isConfigured()) return;
+    if (settings.wifiOnly) {
+      const c = getConnectionInfo();
+      if (c.supported && c.type !== 'wifi' && c.type !== 'ethernet') return;
+    }
+    const last = contextCache && contextCache.fetchedAt ? new Date(contextCache.fetchedAt).getTime() : 0;
+    if (Date.now() - last > 30 * 60 * 1000) {
+      refreshContextCache(false);
+    }
+  }
+
+  /* ---------------- 設定モーダル ---------------- */
+  function openSettings() {
+    el.cfgGasUrl.value = settings.gasUrl || '';
+    el.cfgApiToken.value = settings.apiToken || '';
+    el.cfgModelOverride.value = settings.modelOverride || '';
+    el.cfgUseContext.checked = Boolean(settings.useContext);
+    el.cfgMaxContextChars.value = settings.maxContextChars || 30000;
+    el.cfgMaxHistory.value = settings.maxHistoryMessages || 24;
+    el.cfgAutoSync.checked = Boolean(settings.autoSync);
+    el.cfgWifiOnly.checked = Boolean(settings.wifiOnly);
+    el.cfgTheme.value = settings.theme || 'auto';
+    el.cfgEnterToSend.checked = Boolean(settings.enterToSend);
+
+    el.pingResult.className = 'diag-box';
+    el.pingResult.textContent = '';
+    el.syncDiag.className = 'diag-box';
+    el.syncDiag.textContent = '';
+    refreshStorageInfo();
+
+    el.settingsModal.classList.add('open');
+  }
+
+  function closeSettings() {
+    el.settingsModal.classList.remove('open');
+  }
+
+  function readSettingsFormIntoState() {
+    settings = {
+      gasUrl: el.cfgGasUrl.value.trim(),
+      apiToken: el.cfgApiToken.value.trim(),
+      modelOverride: el.cfgModelOverride.value.trim(),
+      useContext: el.cfgUseContext.checked,
+      maxContextChars: Math.max(2000, parseInt(el.cfgMaxContextChars.value, 10) || 30000),
+      maxHistoryMessages: Math.max(2, parseInt(el.cfgMaxHistory.value, 10) || 24),
+      autoSync: el.cfgAutoSync.checked,
+      wifiOnly: el.cfgWifiOnly.checked,
+      theme: el.cfgTheme.value || 'auto',
+      enterToSend: el.cfgEnterToSend.checked
+    };
+    saveSettingsToLocal();
+    applyTheme();
+    updateUIStatus();
+  }
+
+  async function handlePing() {
+    readSettingsFormIntoState();
+    el.pingResult.className = 'diag-box show';
+    el.pingResult.textContent = '接続テスト中...';
+    el.btnPing.disabled = true;
+    try {
+      const res = await callGas('ping', {});
+      const mc = res.masterContext || {};
+      el.pingResult.className = 'diag-box show ok';
+      el.pingResult.textContent =
+        '✓ 接続成功\n' +
+        '・GEMINI_API_KEY: ' + (res.hasGeminiApiKey ? '設定済' : '⚠ 未設定') + '\n' +
+        '・会話モデル: ' + res.chatModel + ' / 要約モデル: ' + res.summaryModel + '\n' +
+        '・APIバージョン: ' + res.apiVersion + '\n' +
+        '・24時トリガー: ' + (res.triggerInstalled ? '登録済' : '⚠ 未登録（setupDailyTriggerを実行）') + '\n' +
+        '・未要約ログ: ' + (res.pendingSummaryCount || 0) + '件\n' +
+        '・Master Context: ' + (mc.name || '-') + '（' + ((mc.charCount || 0).toLocaleString()) + '字）';
+      await refreshContextCache(false);
+    } catch (err) {
+      el.pingResult.className = 'diag-box show err';
+      el.pingResult.textContent = '✗ 接続失敗: ' + err.message;
+    } finally {
+      el.btnPing.disabled = false;
+    }
+  }
+
+  async function handleManualSummary() {
+    readSettingsFormIntoState();
+    el.syncDiag.className = 'diag-box show';
+    el.syncDiag.textContent = 'GAS側で未要約ログのコンテキスト化を実行中...';
+    el.btnRunSummary.disabled = true;
+    try {
+      // 先に端末内の未同期ログも上げておく
+      await syncPendingLogs({ auto: false });
+      const res = await callGas('runSummary', {});
+      el.syncDiag.className = 'diag-box show ok';
+      el.syncDiag.textContent =
+        '✓ 要約処理完了\n' +
+        '・処理メッセージ数: ' + (res.processedCount || 0) + '件\n' +
+        '・追記セクション数: ' + (res.summaryAdded || 0) + '件（スキップ: ' + (res.skippedNoNew || 0) + '）\n' +
+        '・更新対象日: ' + ((res.updatedDates && res.updatedDates.length) ? res.updatedDates.join(', ') : 'なし') + '\n' +
+        '・Master Context 文字数: ' + ((res.contextCharCount || 0).toLocaleString()) + '字';
+      await refreshContextCache(false);
+    } catch (err) {
+      el.syncDiag.className = 'diag-box show err';
+      el.syncDiag.textContent = '✗ 要約エラー: ' + err.message;
+    } finally {
+      el.btnRunSummary.disabled = false;
+    }
+  }
+
+  /* ---------------- エクスポート / インポート ---------------- */
+  async function exportJson() {
+    const data = await window.ContextDB.exportAll();
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    downloadBlob(blob, 'context-chat-backup-' + todayStr() + '.json');
+    showToast('JSONバックアップを出力しました');
+  }
+
+  async function exportMarkdown() {
+    const data = await window.ContextDB.exportAll();
+    const byThread = {};
+    for (const m of data.messages) {
+      if (!byThread[m.threadId]) byThread[m.threadId] = [];
+      byThread[m.threadId].push(m);
+    }
+    const lines = ['# Context Chat エクスポート (' + todayStr() + ')', ''];
+    for (const t of data.threads) {
+      lines.push('---', '', '## ' + (t.title || '無題'), '');
+      for (const m of (byThread[t.id] || [])) {
+        lines.push('### ' + m.ts + ' — ' + (m.role === 'model' ? 'AI' : 'ユーザー'), '', m.text, '');
+      }
+    }
+    const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
+    downloadBlob(blob, 'context-chat-export-' + todayStr() + '.md');
+    showToast('Markdownを出力しました');
+  }
+
+  async function handleImportFile(file) {
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const res = await window.ContextDB.importAll(parsed);
+      await reloadThreads();
+      if (threads.length > 0 && !currentThreadId) await selectThread(threads[0].id);
+      await updateUIStatus();
+      refreshStorageInfo();
+      showToast('インポート完了: ' + res.threadCount + 'スレッド / ' + res.messageCount + '件');
+    } catch (err) {
+      showToast('インポート失敗: ' + err.message);
+    } finally {
+      el.importFileInput.value = '';
+    }
+  }
+
+  function downloadBlob(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  /* ---------------- イベント登録 ---------------- */
+  function bindEvents() {
+    el.btnMenu.addEventListener('click', openSidebar);
+    el.btnCloseSidebar.addEventListener('click', closeSidebar);
+    el.backdrop.addEventListener('click', closeSidebar);
+
+    el.btnNewChat.addEventListener('click', startNewChat);
+    el.btnHeaderNew.addEventListener('click', startNewChat);
+
+    el.searchInput.addEventListener('input', async (e) => {
+      searchQuery = e.target.value;
+      await reloadThreads();
+    });
+
+    el.btnOpenSettings.addEventListener('click', openSettings);
+    el.btnOpenSettingsSide.addEventListener('click', () => { closeSidebar(); openSettings(); });
+    el.btnBannerSetup.addEventListener('click', openSettings);
+    el.btnCloseSettings.addEventListener('click', closeSettings);
+    el.btnCancelSettings.addEventListener('click', closeSettings);
+    el.settingsModal.addEventListener('click', (e) => {
+      if (e.target === el.settingsModal) closeSettings();
+    });
+
+    el.btnSaveSettings.addEventListener('click', () => {
+      readSettingsFormIntoState();
+      closeSettings();
+      showToast('設定を保存しました');
+      if (isConfigured()) {
+        syncPendingLogs({ auto: true });
+        maybeRefreshContextCache();
+      }
+    });
+
+    el.btnToggleToken.addEventListener('click', () => {
+      const hidden = el.cfgApiToken.type === 'password';
+      el.cfgApiToken.type = hidden ? 'text' : 'password';
+      el.btnToggleToken.textContent = hidden ? '隠す' : '表示';
+    });
+
+    el.btnPing.addEventListener('click', handlePing);
+    el.btnRefreshContext.addEventListener('click', () => refreshContextCache(true));
+    el.btnTogglePreview.addEventListener('click', () => {
+      const isHidden = el.contextPreview.classList.contains('hidden');
+      if (isHidden) {
+        el.contextPreview.textContent = (contextCache && contextCache.text) ? contextCache.text : '（まだ取得されていません）';
+        el.contextPreview.classList.remove('hidden');
+        el.btnTogglePreview.textContent = 'キャッシュを閉じる';
+      } else {
+        el.contextPreview.classList.add('hidden');
+        el.btnTogglePreview.textContent = 'キャッシュを表示';
+      }
+    });
+
+    el.btnSidebarSync.addEventListener('click', () => syncPendingLogs({ auto: false }));
+    el.btnStatusPill.addEventListener('click', () => {
+      if (!isConfigured()) openSettings();
+      else syncPendingLogs({ auto: false });
+    });
+    el.btnManualSync.addEventListener('click', async () => {
+      readSettingsFormIntoState();
+      el.syncDiag.className = 'diag-box show';
+      el.syncDiag.textContent = '同期中...';
+      const res = await syncPendingLogs({ auto: false });
+      el.syncDiag.className = 'diag-box show ' + (res.ok ? 'ok' : 'err');
+      el.syncDiag.textContent = res.ok ? ('✓ 同期完了: ' + res.count + '件') : ('✗ 同期未完了: ' + (res.error || res.skipped));
+    });
+    el.btnRunSummary.addEventListener('click', handleManualSummary);
+
+    el.btnPersistStorage.addEventListener('click', () => requestStoragePersistence(true));
+    el.btnExportJson.addEventListener('click', exportJson);
+    el.btnExportMd.addEventListener('click', exportMarkdown);
+    el.btnImportJson.addEventListener('click', () => el.importFileInput.click());
+    el.importFileInput.addEventListener('change', (e) => handleImportFile(e.target.files[0]));
+
+    el.btnThemeQuick.addEventListener('click', () => {
+      const cur = document.documentElement.getAttribute('data-theme');
+      settings.theme = cur === 'dark' ? 'light' : 'dark';
+      saveSettingsToLocal();
+      applyTheme();
+    });
+
+    el.btnToggleContext.addEventListener('click', () => {
+      settings.useContext = !settings.useContext;
+      saveSettingsToLocal();
+      updateUIStatus();
+      showToast(settings.useContext ? 'Master Context 注入: ON' : 'Master Context 注入: OFF');
+    });
+
+    el.btnSend.addEventListener('click', handleSend);
+    el.composerInput.addEventListener('input', autoResizeTextarea);
+    el.composerInput.addEventListener('keydown', (e) => {
+      if (e.isComposing) return;
+      if (settings.enterToSend && e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        handleSend();
+      } else if (!settings.enterToSend && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        handleSend();
+      }
+    });
+
+    // コードブロック内コピーボタン（イベント委譲）
+    el.messagesInner.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-action="copy-code"]');
+      if (!btn) return;
+      const codeEl = btn.closest('.code-block')?.querySelector('pre code');
+      if (codeEl) copyText(codeEl.textContent || '');
+    });
+
+    // オンライン復帰・Wi-Fi切替・フォアグラウンド復帰時に自動同期
+    window.addEventListener('online', () => {
+      updateUIStatus();
+      syncPendingLogs({ auto: true });
+      maybeRefreshContextCache();
+    });
+    window.addEventListener('offline', updateUIStatus);
+
+    const conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+    if (conn && typeof conn.addEventListener === 'function') {
+      conn.addEventListener('change', () => {
+        updateUIStatus();
+        syncPendingLogs({ auto: true });
+      });
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        updateUIStatus();
+        syncPendingLogs({ auto: true });
+        maybeRefreshContextCache();
+      }
+    });
+  }
+
+  function openSidebar() {
+    el.sidebar.classList.add('open');
+    el.backdrop.classList.add('open');
+  }
+  function closeSidebar() {
+    el.sidebar.classList.remove('open');
+    el.backdrop.classList.remove('open');
+  }
+
+  function autoResizeTextarea() {
+    el.composerInput.style.height = 'auto';
+    el.composerInput.style.height = Math.min(el.composerInput.scrollHeight, 170) + 'px';
+  }
+
+  function copyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(() => showToast('コピーしました')).catch(() => fallbackCopy(text));
+    } else {
+      fallbackCopy(text);
+    }
+  }
+  function fallbackCopy(text) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); showToast('コピーしました'); } catch (_) {}
+    ta.remove();
+  }
+
+  function showToast(msg) {
+    el.toast.textContent = msg;
+    el.toast.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.toast.classList.remove('show'), 2800);
+  }
+
+  function pad2(n) { return String(n).padStart(2, '0'); }
+  function todayStr() {
+    const d = new Date();
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+  }
+  function formatTime(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    return pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  }
+  function formatShortDate(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  }
+
+  init();
+})();

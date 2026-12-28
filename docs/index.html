@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#16181d" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>Context Chat</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <div id="backdrop" class="backdrop"></div>
+
+    <!-- Sidebar -->
+    <aside id="sidebar" class="sidebar" aria-label="会話履歴">
+      <div class="sidebar-top">
+        <div class="brand">
+          <img src="./icons/icon-192.png" alt="" class="brand-mark" />
+          <span>Context Chat</span>
+        </div>
+        <button id="btnCloseSidebar" class="icon-btn mobile-only" type="button" aria-label="閉じる">✕</button>
+      </div>
+
+      <button id="btnNewChat" class="btn-new-chat" type="button">＋ 新しい会話</button>
+
+      <div class="search-wrap">
+        <input id="searchInput" class="search-input" type="search" placeholder="履歴を検索..." autocomplete="off" />
+      </div>
+
+      <div id="threadList" class="thread-list"></div>
+
+      <div class="sidebar-footer">
+        <div class="sync-bar-row">
+          <span id="sidebarSyncText" class="hint" style="margin:0;">ローカル待機</span>
+          <button id="btnSidebarSync" class="btn" type="button" style="padding:4px 9px;font-size:11px;">今すぐ同期</button>
+        </div>
+        <button id="btnOpenSettingsSide" class="footer-btn" type="button">⚙ 設定・バックアップ・診断</button>
+      </div>
+    </aside>
+
+    <!-- Main Chat Area -->
+    <main class="main">
+      <header class="header">
+        <div class="header-left">
+          <button id="btnMenu" class="icon-btn mobile-only" type="button" aria-label="履歴を開く">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          </button>
+          <span id="headerTitle" class="header-title">新しい会話</span>
+        </div>
+
+        <div class="header-right">
+          <button id="btnStatusPill" class="status-pill" type="button" title="タップして未同期ログを同期">
+            <span class="status-dot"></span>
+            <span id="statusPillText">未設定</span>
+          </button>
+          <button id="btnHeaderNew" class="icon-btn" type="button" aria-label="新しい会話" title="新しい会話">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+          </button>
+          <button id="btnThemeQuick" class="icon-btn" type="button" aria-label="テーマ切替" title="テーマ切替">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          </button>
+          <button id="btnOpenSettings" class="icon-btn" type="button" aria-label="設定" title="設定">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <div id="setupBanner" class="notice-banner hidden">
+        <span>GAS URL とトークンが未設定です。下書きは端末に保存されます。</span>
+        <button id="btnBannerSetup" type="button">設定を開く</button>
+      </div>
+
+      <div id="messagesScroll" class="messages-scroll">
+        <div id="messagesInner" class="messages-inner"></div>
+      </div>
+
+      <div class="composer-area">
+        <div class="composer-inner">
+          <div class="composer-tools">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <button id="btnToggleContext" class="chip-toggle on" type="button">Context: ON</button>
+              <span id="contextMetaHint" class="hint" style="margin:0;">キャッシュ未取得</span>
+            </div>
+            <span id="networkHint" class="hint" style="margin:0;"></span>
+          </div>
+
+          <div class="composer-box">
+            <textarea id="composerInput" class="composer-input" rows="1" placeholder="メッセージを入力…（端末に即保存）"></textarea>
+            <button id="btnSend" class="send-btn" type="button" aria-label="送信">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="settingsModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="settingsHeading">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2 id="settingsHeading">設定・同期・バックアップ</h2>
+        <button id="btnCloseSettings" class="icon-btn" type="button" aria-label="閉じる">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <!-- 接続設定 -->
+        <section class="settings-section">
+          <h3>1. 接続設定（GAS Webアプリ）</h3>
+          <div class="field">
+            <label for="cfgGasUrl">GAS Webアプリ URL（/exec）</label>
+            <input id="cfgGasUrl" type="url" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off" />
+          </div>
+          <div class="field">
+            <label for="cfgApiToken">APIトークン</label>
+            <div class="field-row">
+              <input id="cfgApiToken" type="password" placeholder="GASのAPI_TOKENと同じ文字列" autocomplete="off" />
+              <button id="btnToggleToken" class="btn" type="button">表示</button>
+            </div>
+            <div class="hint">URLとトークンはこの端末のブラウザ内のみに保存されます。Gemini APIキーはGAS側だけに置くので端末には保存しません。</div>
+          </div>
+          <div class="btn-row">
+            <button id="btnPing" class="btn primary" type="button">接続テスト（Ping）</button>
+          </div>
+          <div id="pingResult" class="diag-box"></div>
+        </section>
+
+        <!-- モデル・コンテキスト -->
+        <section class="settings-section">
+          <h3>2. モデル & マスターコンテキスト</h3>
+          <div class="field">
+            <label for="cfgModelOverride">チャット用モデル上書き（空欄ならGAS側の既定）</label>
+            <input id="cfgModelOverride" type="text" placeholder="例: gemini-helium / gemini-3.5-flash-lite" autocomplete="off" />
+          </div>
+          <div class="toggle-row">
+            <span>『Gemini_Master_Context』を会話へ自動注入</span>
+            <input id="cfgUseContext" type="checkbox" />
+          </div>
+          <div class="field">
+            <label for="cfgMaxContextChars">コンテキスト注入の最大文字数</label>
+            <input id="cfgMaxContextChars" type="number" min="2000" max="100000" step="1000" />
+          </div>
+          <div class="field">
+            <label for="cfgMaxHistory">Geminiに送る直近履歴件数</label>
+            <input id="cfgMaxHistory" type="number" min="2" max="80" step="2" />
+          </div>
+          <div class="btn-row">
+            <button id="btnRefreshContext" class="btn" type="button">最新コンテキストを取得</button>
+            <button id="btnTogglePreview" class="btn" type="button">キャッシュを表示</button>
+          </div>
+          <div id="contextPreview" class="context-preview hidden"></div>
+        </section>
+
+        <!-- 同期・24時要約 -->
+        <section class="settings-section">
+          <h3>3. ログ同期 & 24時コンテキスト化</h3>
+          <div class="toggle-row">
+            <span>オンライン時に自動同期する</span>
+            <input id="cfgAutoSync" type="checkbox" />
+          </div>
+          <div class="toggle-row">
+            <span>自動同期はWi-Fi接続時のみ（モバイルChrome向け）</span>
+            <input id="cfgWifiOnly" type="checkbox" />
+          </div>
+          <div class="hint">
+            ※ブラウザからのWi-Fi判定は Network Information API を使うベストエフォート方式です。非対応ブラウザでは自動同期を保留し、手動の「今すぐ同期」ボタンで送信できます。
+          </div>
+          <div class="btn-row">
+            <button id="btnManualSync" class="btn" type="button">今すぐ未同期ログを同期</button>
+            <button id="btnRunSummary" class="btn" type="button">今すぐ要約を実行（GAS）</button>
+          </div>
+          <div id="syncDiag" class="diag-box"></div>
+        </section>
+
+        <!-- ストレージ・移行 -->
+        <section class="settings-section">
+          <h3>4. 端末ストレージ & バックアップ移行</h3>
+          <div id="storageInfo" class="hint" style="margin-top:0;margin-bottom:8px;">計測中...</div>
+          <div class="btn-row">
+            <button id="btnPersistStorage" class="btn" type="button">永続化を再リクエスト</button>
+            <button id="btnExportJson" class="btn" type="button">JSONエクスポート</button>
+            <button id="btnExportMd" class="btn" type="button">Markdownエクスポート</button>
+            <button id="btnImportJson" class="btn" type="button">JSONインポート</button>
+            <input id="importFileInput" type="file" accept=".json,application/json" class="hidden" />
+          </div>
+        </section>
+
+        <!-- 表示・操作 -->
+        <section class="settings-section">
+          <h3>5. 表示・入力</h3>
+          <div class="field">
+            <label for="cfgTheme">テーマ</label>
+            <select id="cfgTheme">
+              <option value="auto">システム連動（自動）</option>
+              <option value="light">ライト</option>
+              <option value="dark">ダーク</option>
+            </select>
+          </div>
+          <div class="toggle-row">
+            <span>Enterキーで送信（PC向け／スマホはOFF推奨）</span>
+            <input id="cfgEnterToSend" type="checkbox" />
+          </div>
+        </section>
+      </div>
+
+      <div class="modal-footer">
+        <button id="btnCancelSettings" class="btn" type="button">閉じる</button>
+        <button id="btnSaveSettings" class="btn primary" type="button">設定を保存</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="./db.js"></script>
+  <script src="./markdown.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
