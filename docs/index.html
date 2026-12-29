@@ -10,7 +10,7 @@
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
   <link rel="apple-touch-icon" href="./icons/icon-192.png" />
-  <link rel="stylesheet" href="./styles.css?v=8" />
+  <link rel="stylesheet" href="./styles.css?v=9" />
 </head>
 <body>
   <div class="app-shell">
@@ -81,7 +81,14 @@
 
       <div class="composer-area">
         <div class="composer-inner">
-          <div class="engine"><select id="engine" aria-label="回答するAI"><option value="gemini">Gemini（高速）</option><option value="chatgpt">ChatGPT（貼付連携）</option><option value="stream">Flash-Lite（逐次表示）</option><option value="legacy">Gemini（従来）</option></select><small id="latency" aria-live="polite"></small></div>
+          <div class="engine"><select id="engine" aria-label="回答するAI"><option value="gemini">Gemini（自動）</option><option value="quick">高速固定（Lite）</option><option value="quality">じっくり（Helium）</option><option value="chatgpt">ChatGPT（貼付連携）</option><option value="stream">Flash-Lite（逐次表示）</option><option value="legacy">Gemini（従来）</option></select><button class="chip-toggle" type="button" id="searchToggle" aria-expanded="false" aria-controls="searchBox">検索</button><small id="latency" aria-live="polite"></small></div>
+          <div id="searchBox" hidden>
+            <form id="publicSearch" target="_blank" rel="noopener noreferrer" action="https://www.google.com/search" method="get">
+              <input type="search" id="newsTerm" name="q" aria-label="公開情報の検索語" placeholder="例　Mac mini 発売" maxlength="100" required>
+              <button class="btn" type="submit">Google ↗</button>
+            </form>
+            <div class="hint">下の送信ボタンで、この検索語を Google ニュースに渡して見出しを回答に使用。Google ↗ は別画面で検索。個人情報は入力しないでください。</div>
+          </div>
           <details id="neonPanel" style="margin:5px 0;font-size:13px">
             <summary style="cursor:pointer">Neon・Colab を使う</summary>
             <p>入力文だけをコピーし、別画面に貼り付けてください。履歴・記憶は自動送信されません。Pro アカウントで API キー未選択のまま利用してください。</p>
@@ -151,7 +158,7 @@
         <section class="settings-section">
           <h3>2. モデル & マスターコンテキスト</h3>
           <div class="field">
-            <div class="hint">会話は Flash-Lite を使用します。Neon は入力欄の上から AI Studio で開けます。</div>
+            <div class="hint">自動では日常会話は Flash-Lite、複雑な分析・実装は Helium を選択します。Helium は時間がかかる場合があります。Apple の一部製品は公式ページを自動参照します。Neon は入力欄の上から AI Studio で開けます。</div>
           </div>
           <div class="toggle-row">
             <span>『Gemini_Master_Context』を会話へ自動注入</span>
@@ -259,6 +266,6 @@
   <script src="./markdown.js"></script>
   <script src="./stream.js?v=5"></script>
   <script src="./memory.js?v=7"></script>
-  <script src="./app.js?v=gemini8"></script>
+  <script src="./app.js?v=gemini9"></script>
 </body>
 </html>

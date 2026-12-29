@@ -867,3 +867,8 @@ button, input, textarea, select {
 #gptSheet .gptRow {display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
 #gptSheet .btn {text-decoration:none;font-size:13px;padding:10px}
 #gptSave {width:100%}
+#searchToggle[hidden],#searchBox[hidden]{display:none}
+#searchToggle[aria-expanded=true]{border-color:var(--accent);color:var(--accent)}
+#publicSearch{display:flex;gap:8px}
+#newsTerm{min-width:0;flex:1;border-radius:10px;border:1px solid var(--border);background:var(--surface);color:var(--text);padding:9px;font:inherit}
+#searchBox .hint{font-size:12px;line-height:1.45;margin:5px 0}

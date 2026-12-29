@@ -93,6 +93,7 @@
     applyTheme();
     bindEvents();
     if(settings.relayUrl && settings.relayPass && settings.streamPreferred) $('engine').value='stream';
+    updateSearchUI();
     registerServiceWorker();
     await requestStoragePersistence(false);
     await window.ContextDB.open();
@@ -168,7 +169,17 @@
   /* ---------------- Service Worker & ストレージ永続化 ---------------- */
   function registerServiceWorker() {
     if (!('serviceWorker' in navigator)) return;
-    navigator.serviceWorker.register('./sw.js').then((reg) => {
+    navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).then((reg) => {
+      let lastCheck=0;
+      const check=()=>{
+        if(document.hidden || !navigator.onLine || Date.now()-lastCheck<3600000) return;
+        lastCheck=Date.now();
+        reg.update().catch(()=>{lastCheck=0;});
+      };
+      document.addEventListener('visibilitychange',check);
+      window.addEventListener('online',check);
+      setInterval(check,3600000);
+      check();
       reg.addEventListener('updatefound', () => {
         const nw = reg.installing;
         if (!nw) return;
@@ -631,9 +642,19 @@
     }).catch(()=>{});
   }
 
+  function updateSearchUI() {
+    const supported=['gemini','quality','quick'].includes($('engine').value);
+    $('searchToggle').hidden=!supported;
+    if (!supported) {
+      $('searchBox').hidden=true;
+      $('searchToggle').setAttribute('aria-expanded','false');
+    }
+  }
+
   async function handleSend() {
     const sentAt = performance.now();
-    const text = el.composerInput.value.trim();
+    const news=$('searchBox').hidden ? '' : $('newsTerm').value.trim();
+    const text = el.composerInput.value.trim() || (news ? news+' の関連ニュースを日付と出典付きでまとめて' : '');
     if (!text || isSending) return;
     if ($('engine').value==='chatgpt') return openGpt(text);
 
@@ -669,7 +690,7 @@
     currentMessages.push(userMsg);
     appendLatest(userMsg);
     // Start the request before scanning the local message store.
-    const reply = requestAssistantReply(userMsg, priorHistory, sentAt);
+    const reply = requestAssistantReply(userMsg, priorHistory, sentAt, news);
     await Promise.all([reply, reloadThreads(), updateUIStatus()]);
   }
 
@@ -714,7 +735,7 @@
     }, 1200);
   }
 
-  async function requestAssistantReply(userMsg, priorHistory, sentAt = performance.now()) {
+  async function requestAssistantReply(userMsg, priorHistory, sentAt = performance.now(), news='') {
     if (!isConfigured()) {
       showToast('端末に保存しました（GAS設定後に返信・同期できます）');
       return;
@@ -728,6 +749,7 @@
     el.btnSend.disabled = true;
     appendTypingIndicator();
 
+    const mode=$('engine').value;
     const provider = $('engine').value==='openai' ? 'openai' : 'gemini';
     const streaming = $('engine').value === 'stream';
     const fast = $('engine').value !== 'legacy';
@@ -752,6 +774,8 @@
       const cachedRequest = fast && (!useContext || cache);
       if (provider==='openai' && (!cachedRequest || !contextCache?.openaiReady))
         throw Error('GPT 直接応答は利用できません。貼付連携を選択してください');
+      if ((news || mode==='quality' || mode==='quick') && !cachedRequest)
+        throw Error('記憶の取得に失敗しました。再取得してからお試しください');
       let res;
       if(streaming) {
         if(!settings.relayUrl || !settings.relayPass || settings.relayPass===settings.apiToken) throw Error('設定で専用の中継 URL とパスフレーズを登録してください');
@@ -776,6 +800,7 @@
         res={provider,assistantMessage:{text,model:'gemini-flash-lite-latest'}};
       } else res = await callGas(provider==='openai' ? 'openaiChatV1' : cachedRequest ? 'fastChatV1' : 'chat', {
         ...(cachedRequest ? {provider,contextText:memory} : {}),
+        ...(provider==='gemini' && cachedRequest ? {mode,newsQuery:news} : {}),
         threadId,
         threadTitle: thread ? thread.title : userMsg.text.slice(0, 36),
         messages: priorHistory,
@@ -814,6 +839,11 @@
         source: 'pwa_chat',
         syncStatus: asstSynced ? 'synced' : 'pending'
       });
+      if(news && $('newsTerm').value.trim()===news){
+        $('newsTerm').value='';
+        $('searchBox').hidden=true;
+        $('searchToggle').setAttribute('aria-expanded','false');
+      }
       if (currentThreadId === threadId) { currentMessages.push(asstMsg); latest = asstMsg; }
       queueSync();
 
@@ -1251,6 +1281,12 @@
       if(f.size>50000)return showToast('50KB以下のテキストを指定してください');
       el.composerInput.value+='\n'+await f.text();autoResizeTextarea();showToast('下書きに追加しました。内容を確認して送信してください');
     };
+    $('searchToggle').onclick=()=>{
+      const box=$('searchBox');
+      box.hidden=!box.hidden;
+      $('searchToggle').setAttribute('aria-expanded',String(!box.hidden));
+      if(!box.hidden) $('newsTerm').focus();
+    };
     $('engine').onchange = () => {
       settings.streamPreferred=$('engine').value==='stream';
       saveSettingsToLocal();
@@ -1260,8 +1296,9 @@
         saveSettingsToLocal();
         showToast('逐次表示は中継設定後に使えます。現在は高速モードです');
       }
+      updateSearchUI();
       const manual=$('engine').value==='chatgpt';
-      $('latency').textContent = manual?'送信前に内容を確認':'';
+      $('latency').textContent = manual?'送信前に内容を確認':$('engine').value==='quality'?'時間がかかる場合があります':'';
       el.btnSend.setAttribute('aria-label',manual?'ChatGPT に渡す':'送信');
     };
     el.btnSend.addEventListener('click', handleSend);
