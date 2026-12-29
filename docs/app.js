@@ -92,6 +92,9 @@
   /* ---------------- 初期化 ---------------- */
   async function init() {
     applyTheme();
+    if (window.ContextNative && !isConfigured()) {
+      try { const previous=JSON.parse(ContextNative.previousConfig()); if(previous.url && previous.token){settings.gasUrl=previous.url;settings.apiToken=previous.token;saveSettingsToLocal();} } catch (_) {}
+    }
     bindEvents();
     // A saved streaming preference is explicit; otherwise the quality-aware
     // automatic mode is selected by default.
@@ -107,6 +110,7 @@
     if (contextCache && contextCache.scope !== await cacheScope()) contextCache = null;
     updateGptOption();
     await reloadThreads();
+    await drainNativeVoice();
 
     if (threads.length > 0) {
       await selectThread(threads[0].id);
@@ -114,6 +118,7 @@
       renderEmptyState();
     }
 
+    bindVoice();
     updateUIStatus();
     refreshStorageInfo();
     // Android may evict the PWA while ChatGPT is in the foreground.
@@ -177,7 +182,7 @@
 
   /* ---------------- Service Worker & ストレージ永続化 ---------------- */
   function registerServiceWorker() {
-    if (!('serviceWorker' in navigator)) return;
+    if (window.ContextNative || !('serviceWorker' in navigator)) return;
     navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).then((reg) => {
       let lastCheck=0;
       const check=()=>{
@@ -665,6 +670,7 @@
     const news=$('searchBox').hidden ? '' : $('newsTerm').value.trim();
     const text = el.composerInput.value.trim() || (news ? news+' の関連ニュースを日付と出典付きでまとめて' : '');
     if (!text || isSending) return;
+    if (window.ContextNative && ContextNative.isRunning()) {showToast('音声セッションの停止後に文字を送信できます');return;}
     if ($('engine').value==='chatgpt') return openGpt(text);
 
     el.composerInput.value = '';
@@ -1186,6 +1192,7 @@
   }
 
   function downloadBlob(blob, filename) {
+    if(window.ContextNative){blob.text().then(text=>ContextNative.saveFile(filename,text)).catch(()=>showToast("書き出せませんでした"));return;}
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -1194,6 +1201,103 @@
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+
+  /* ---------------- 音声モード: 既存の会話・GASを共有 ---------------- */
+  let webVoice=null, webVoiceActive=false, webVoiceBusy=false, webVoiceErrors=0, voiceDrain=false;
+  const voiceText=text=>{const e=$('voiceState');if(e)e.textContent=text;};
+  function setVoiceActive(on){$('voiceStart').hidden=on;$('voiceStop').hidden=!on;}
+  async function drainNativeVoice(){
+    if(!window.ContextNative || voiceDrain || !isConfigured())return;
+    voiceDrain=true;
+    try{
+      const rows=JSON.parse(ContextNative.pending(settings.gasUrl,settings.apiToken));
+      if(!Array.isArray(rows)||!rows.length)return;
+      const known=new Set((await window.ContextDB.getAllMessages()).map(m=>m.id));
+      const done=[];
+      for(const row of rows){
+        if(!row.id||!row.threadId||!['user','model'].includes(row.role))continue;
+        if(!(await window.ContextDB.getThread(row.threadId))?.id){
+          await window.ContextDB.updateThread({id:row.threadId,title:row.threadTitle||'音声会話',createdAt:row.ts,updatedAt:row.ts});
+        }
+        if(!known.has(row.id)){
+          const scope=row.role==='user'&&settings.recall!==false&&settings.useContext&&window.explicitFact?.(row.text)?await noteScope():null;
+          await window.ContextDB.addMessage({...row,source:'pwa_chat',syncStatus:'pending'},scope);
+          known.add(row.id);
+        }
+        done.push(row.id);
+      }
+      ContextNative.ack(settings.gasUrl,settings.apiToken,JSON.stringify(done));
+      await reloadThreads();
+      if(currentThreadId){currentMessages=await window.ContextDB.getMessagesByThread(currentThreadId);renderMessages();}
+      if(!ContextNative.isRunning())queueSync();
+    }catch(e){voiceText('音声履歴の取込待ち。端末に保持されています。');}
+    finally{voiceDrain=false;}
+  }
+  async function startNativeVoice(){
+    if(isSending||isSyncing){showToast('応答・同期の完了後に開始してください');return;}
+    if(!isConfigured()){openSettings();showToast('既存のGAS設定を入力してください');return;}
+    if(!currentThreadId && $('voiceSave').checked){
+      const t=await window.ContextDB.createThread('音声会話');currentThreadId=t.id;currentMessages=[];el.headerTitle.textContent=t.title;await reloadThreads();
+    }
+    const hist=currentMessages.filter(m=>['user','model'].includes(m.role)).slice(-Math.max(2,Math.min(80,Number(settings.maxHistoryMessages)||48))).map(m=>({role:m.role,text:m.text.slice(0,4000)}));
+    const cache=settings.useContext?await fastContext():null;
+    if(settings.useContext&&!cache){showToast('記憶を取得してから開始してください');return;}
+    const notes=settings.useContext&&settings.recall!==false?await noteScope().then(window.ContextDB.readNotes).catch(()=>[]):[];
+    const memory=cache?(settings.recall===false?cache.text:window.composeMemory(cache.text,'音声会話',hist,notes,Number(settings.maxContextChars)||30000,16000)):'';
+    const thread=currentThreadId?await window.ContextDB.getThread(currentThreadId):null;
+    const data={url:settings.gasUrl,token:settings.apiToken,context:memory,useContext:settings.useContext,threadId:currentThreadId||window.ContextDB.uid('thr'),threadTitle:thread?.title||'音声会話',history:hist,record:$('voiceSave').checked,alerts:$('voiceLine').checked,cloudSpeech:$('voiceCloud').checked};
+    window.ContextNative.start(JSON.stringify(data));voiceText('音声セッションの開始待ち。通知で停止できます。');
+  }
+  function stopWebVoice(){
+    webVoiceActive=false;if(webVoice){try{webVoice.abort();}catch(_){}}
+    if(window.speechSynthesis)window.speechSynthesis.cancel();
+    setVoiceActive(false);voiceText('音声停止');
+  }
+  function listenWeb(){
+    if(!webVoiceActive||webVoiceBusy||document.hidden)return;
+    try{webVoice.start();voiceText('聞き取り中（ブラウザー前面のみ）');}catch(_){stopWebVoice();voiceText('音声認識を開始できません');}
+  }
+  function speakWeb(text){
+    if(!webVoiceActive)return;
+    const u=new SpeechSynthesisUtterance(text.slice(0,3800));u.lang='ja-JP';u.onend=()=>{webVoiceBusy=false;listenWeb();};u.onerror=()=>{webVoiceBusy=false;stopWebVoice();};
+    window.speechSynthesis.speak(u);
+  }
+  function startWebVoice(){
+    const R=window.SpeechRecognition||window.webkitSpeechRecognition;
+    if(!R||!window.speechSynthesis){voiceText('このブラウザーは音声認識非対応。Androidアプリをご利用ください。');return;}
+    if(!isConfigured()){openSettings();return;}
+    if(!window.confirm('ブラウザーの音声認識は外部サービスへ音声を送信する場合があります。会話の文字は通常のチャット履歴に保存します。続けますか？'))return;
+    if($('engine').value==='chatgpt'){$('engine').value='gemini';updateSearchUI();}
+    webVoice=new R();webVoice.lang='ja-JP';webVoice.continuous=false;webVoice.interimResults=false;
+    webVoiceActive=true;webVoiceErrors=0;setVoiceActive(true);
+    webVoice.onresult=async e=>{
+      if(!webVoiceActive||isSending)return;
+      const q=e.results[0]?.[0]?.transcript?.trim();if(!q)return;
+      if(/^(音声を停止|会話を停止|ストップ)[。！!]?$/.test(q)){stopWebVoice();return;}
+      if(el.composerInput.value.trim()){stopWebVoice();voiceText('下書きを保持したので音声を停止しました');return;}
+      webVoiceBusy=true;webVoiceErrors=0;const before=new Set(currentMessages.map(m=>m.id));
+      el.composerInput.value=q;voiceText('AIが回答中');
+      try{await handleSend();const answer=currentMessages.filter(m=>m.role==='model'&&!before.has(m.id)).pop();if(answer&&webVoiceActive)speakWeb(answer.text);else {webVoiceBusy=false;if(webVoiceActive)listenWeb();}}catch(_){webVoiceBusy=false;stopWebVoice();}
+    };
+    webVoice.onerror=e=>{if(!webVoiceActive)return;if(['not-allowed','service-not-allowed','audio-capture'].includes(e.error)||++webVoiceErrors>3){stopWebVoice();voiceText('音声認識が継続できません');}};
+    webVoice.onend=()=>{if(webVoiceActive&&!webVoiceBusy)setTimeout(listenWeb,600);};
+    listenWeb();
+  }
+  function bindVoice(){
+    const native=Boolean(window.ContextNative);
+    $('voiceOptions').hidden=!native;
+    if(native){
+      $('voiceNotifications').onclick=()=>ContextNative.notificationSettings();
+      $('voiceStart').onclick=()=>startNativeVoice().catch(()=>voiceText('音声の開始に失敗しました'));
+      $('voiceStop').onclick=()=>{ContextNative.stop();setVoiceActive(false);drainNativeVoice();};
+      let wasRunning=false;const tick=()=>{const active=ContextNative.isRunning();setVoiceActive(active);const state=ContextNative.state();if(state)voiceText(state);drainNativeVoice();if(wasRunning&&!active)queueSync();wasRunning=active;};
+      window.addEventListener('focus',tick);document.addEventListener('visibilitychange',()=>{if(!document.hidden)tick();});setInterval(()=>{if(!document.hidden)tick();},1800);tick();
+    }else{
+      $('voiceStart').onclick=startWebVoice;$('voiceStop').onclick=stopWebVoice;
+      document.addEventListener('visibilitychange',()=>{if(document.hidden&&webVoiceActive){stopWebVoice();voiceText('ブラウザーを離れたため停止。常駐はAndroidアプリで利用できます。');}});
+    }
   }
 
   /* ---------------- イベント登録 ---------------- */
