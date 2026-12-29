@@ -11,7 +11,8 @@
     modelOverride: '',
     useContext: true,
     maxContextChars: 30000,
-    maxHistoryMessages: 24,
+    maxHistoryMessages: 48,
+    conversationQualityV10: true,
     autoSync: true,
     wifiOnly: false,
     theme: 'auto',
@@ -92,7 +93,11 @@
   async function init() {
     applyTheme();
     bindEvents();
+    // A saved streaming preference is explicit; otherwise the quality-aware
+    // automatic mode is selected by default.
     if(settings.relayUrl && settings.relayPass && settings.streamPreferred) $('engine').value='stream';
+    settings.conversationQualityV10=true;
+    try { saveSettingsToLocal(); } catch (_) { /* storage may be unavailable */ }
     updateSearchUI();
     registerServiceWorker();
     await requestStoragePersistence(false);
@@ -137,7 +142,11 @@
     try {
       const raw = localStorage.getItem(SETTINGS_KEY);
       if (!raw) return Object.assign({}, DEFAULT_SETTINGS);
-      return Object.assign({}, DEFAULT_SETTINGS, JSON.parse(raw));
+      const saved = JSON.parse(raw);
+      const merged = Object.assign({}, DEFAULT_SETTINGS, saved);
+      // Widen only the old default. Keep explicitly customized history sizes.
+      if (!saved.conversationQualityV10 && Number(saved.maxHistoryMessages) === 24) merged.maxHistoryMessages = 48;
+      return merged;
     } catch (_) {
       return Object.assign({}, DEFAULT_SETTINGS);
     }
@@ -586,7 +595,7 @@
           if (serial!==version) return;
           const source=cache?.text||'';
           const context=settings.recall===false ? source :
-            window.composeMemory(source,question,recent.checked?history:[],notes,settings.maxContextChars);
+            window.composeMemory(source,question,recent.checked?history:[],notes,settings.maxContextChars,window.memoryBudgetForMode('quality',settings.maxContextChars));
           if (context) parts.push('【参考記憶】\n'+context);
           else memory.checked=false;
         }
@@ -672,7 +681,7 @@
     // 送信前の直近履歴（今回追加するユーザー発言を除く）
     const priorHistory = currentMessages
       .filter((m) => m.role === 'user' || m.role === 'model')
-      .slice(-Math.max(2, Number(settings.maxHistoryMessages) || 24))
+      .slice(-Math.max(2, Math.min(80, Number(settings.maxHistoryMessages) || 48)))
       .map((m) => ({ role: m.role, text: m.text }));
 
     // まず端末 IndexedDB に即時保存（ゼロロス）
@@ -699,7 +708,7 @@
     if (isSending) return;
     const idx = currentMessages.findIndex((m) => m.id === userMsg.id);
     const prior = idx > 0
-      ? currentMessages.slice(0, idx).slice(-Math.max(2, Number(settings.maxHistoryMessages) || 24)).map((m) => ({ role: m.role, text: m.text }))
+      ? currentMessages.slice(0, idx).slice(-Math.max(2, Math.min(80, Number(settings.maxHistoryMessages) || 48))).map((m) => ({ role: m.role, text: m.text }))
       : [];
     await window.ContextDB.updateMessage(userMsg.id, { syncStatus: 'pending', errorText: '' });
     userMsg.syncStatus = 'pending';
@@ -724,7 +733,12 @@
     const fresh = () => contextCache?.scope === scope &&
       Date.now() - Date.parse(contextCache.fetchedAt) < 1800000;
     if (!fresh()) await refreshContextCache(false);
-    if (!fresh()) return null;
+    // A failed refresh must not erase same-account memory or read a different
+    // account's cache. Mark stale data in the UI rather than silently losing it.
+    if (!fresh()) {
+      if (contextCache?.scope !== scope || typeof contextCache.text !== 'string') return null;
+      showToast('最新の記憶を取得できなかったため、同じ接続先の保存済み記憶を参照します');
+    }
     return contextCache;
   }
   function queueSync() {
@@ -749,8 +763,9 @@
     el.btnSend.disabled = true;
     appendTypingIndicator();
 
-    const mode=$('engine').value;
-    const provider = $('engine').value==='openai' ? 'openai' : 'gemini';
+    const selectedMode=$('engine').value;
+    const mode=window.chooseReplyMode(selectedMode,userMsg.text,priorHistory,news);
+    const provider = selectedMode==='openai' ? 'openai' : 'gemini';
     const streaming = $('engine').value === 'stream';
     const fast = $('engine').value !== 'legacy';
     let firstTime='';
@@ -760,7 +775,7 @@
     let latest = null;
     let aiMs;
     $('engine').disabled = true;
-    $('latency').textContent = '応答待ち…';
+    $('latency').textContent = mode==='quality'?'品質優先で応答待ち…':'応答待ち…';
     try {
       const [thread,cache,notes] = await Promise.all([streaming ? null : window.ContextDB.getThread(threadId),
         fast && useContext ? fastContext() : null,
@@ -768,9 +783,11 @@
           ? noteScope().then(window.ContextDB.readNotes).catch(()=>[]) : []]);
       if (settings.gasUrl !== connection[0] || settings.apiToken !== connection[1]) throw Error('接続設定が変更されました');
       const source = cache?.text || '';
+      const budget=window.memoryBudgetForMode(mode,settings.maxContextChars);
       const memory = cache && settings.recall !== false && window.composeMemory
-        ? window.composeMemory(source,userMsg.text,priorHistory,notes,Number(settings.maxContextChars)||30000) : source;
+        ? window.composeMemory(source,userMsg.text,priorHistory,notes,Number(settings.maxContextChars)||30000,budget) : source;
       if (source) el.contextMetaHint.textContent = '参照 ' + memory.length + ' / ' + source.length + '字';
+      const outgoingText=provider==='gemini' ? window.modelQuestion(userMsg.text,mode,news) : userMsg.text;
       const cachedRequest = fast && (!useContext || cache);
       if (provider==='openai' && (!cachedRequest || !contextCache?.openaiReady))
         throw Error('GPT 直接応答は利用できません。貼付連携を選択してください');
@@ -807,7 +824,7 @@
         userMessage: {
           id: userMsg.id,
           role: 'user',
-          text: userMsg.text,
+          text: outgoingText,
           ts: userMsg.ts
         },
         useContext,
@@ -847,7 +864,9 @@
       if (currentThreadId === threadId) { currentMessages.push(asstMsg); latest = asstMsg; }
       queueSync();
 
-      if (res.contextTruncated || cache?.truncated) {
+      if (mode==='quality' && /flash.*lite/i.test(asstRaw.model || res.model || '')) {
+        showToast('高品質モデルが利用できず、軽量モデルで回答しました。必要に応じて再確認してください');
+      } else if (res.contextTruncated || cache?.truncated) {
         showToast('Master Contextが上限を超えたため一部省略して参照しました');
       } else if (!canAutoSyncNow().ok && settings.wifiOnly && settings.autoSync) {
         showToast('Wi-Fi接続待ちのためログは端末に保持しました');
@@ -1023,7 +1042,7 @@
     $('cfgRecall').checked = settings.recall !== false;
     el.cfgUseContext.checked = Boolean(settings.useContext);
     el.cfgMaxContextChars.value = settings.maxContextChars || 30000;
-    el.cfgMaxHistory.value = settings.maxHistoryMessages || 24;
+    el.cfgMaxHistory.value = settings.maxHistoryMessages || 48;
     el.cfgAutoSync.checked = Boolean(settings.autoSync);
     el.cfgWifiOnly.checked = Boolean(settings.wifiOnly);
     el.cfgTheme.value = settings.theme || 'auto';
@@ -1048,12 +1067,13 @@
       relayUrl:$('relayUrl').value.trim(),
       relayPass:$('relayPass').value.trim(),
       streamPreferred:previous.streamPreferred,
+      conversationQualityV10:true,
       gasUrl: el.cfgGasUrl.value.trim(),
       apiToken: el.cfgApiToken.value.trim(),
       recall: $('cfgRecall').checked,
       useContext: el.cfgUseContext.checked,
       maxContextChars: Math.max(2000, parseInt(el.cfgMaxContextChars.value, 10) || 30000),
-      maxHistoryMessages: Math.max(2, parseInt(el.cfgMaxHistory.value, 10) || 24),
+      maxHistoryMessages: Math.max(2, Math.min(80,parseInt(el.cfgMaxHistory.value, 10) || 48)),
       autoSync: el.cfgAutoSync.checked,
       wifiOnly: el.cfgWifiOnly.checked,
       theme: el.cfgTheme.value || 'auto',
@@ -1294,7 +1314,7 @@
         $('engine').value='gemini';
         settings.streamPreferred=false;
         saveSettingsToLocal();
-        showToast('逐次表示は中継設定後に使えます。現在は高速モードです');
+        showToast('逐次表示は中継設定後に使えます。現在は品質優先の自動モードです');
       }
       updateSearchUI();
       const manual=$('engine').value==='chatgpt';

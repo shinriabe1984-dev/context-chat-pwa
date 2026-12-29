@@ -1,6 +1,7 @@
 // Rank only the local working copy. Preserve order and keep the source intact.
-function selectMemory(text, query, history = []) {
-  if (text.length <= 2600 || /全件|全体|全文|すべて|全部|棚卸|一覧|主要案件|全案件|マスターコンテキスト/i.test(query)) return text;
+function selectMemory(text, query, history = [], budget = 2600) {
+  budget = Math.max(0, Number(budget) || 2600);
+  if (text.length <= budget || /全件|全体|全文|すべて|全部|棚卸|一覧|主要案件|全案件|マスターコンテキスト/i.test(query)) return text;
   const normalize = s => s.normalize('NFKC').toLowerCase();
   function terms(s) {
     const keys = new Set();
@@ -11,8 +12,12 @@ function selectMemory(text, query, history = []) {
     return [...keys].slice(0,96);
   }
   const target = vector(query);
-  const primary = terms(query.slice(0,400));
-  const recent = terms(history.filter(m=>m.role==='user').slice(-2).map(m=>m.text.slice(0,160)).join(' '));
+  const primary = terms(query.slice(0,800));
+  // Pronouns, short follow-ups and corrections often refer to the assistant's last answer.
+  const followup = query.trim().length <= 30 || /それ|これ|あれ|続き|さっき|前の|もう少し|違う|訂正|なぜ|どうして/.test(query);
+  const recentText = history.slice(-6).map(m=>(m.text || '').slice(0,600)).join(' ');
+  const recent = terms(recentText);
+  const recentTarget = vector(recentText);
   const score = (s,keys) => keys.reduce((n,k)=>n+Number(s.includes(k)),0);
   let heading = '', date = '';
   const unique = new Map();
@@ -26,14 +31,15 @@ function selectMemory(text, query, history = []) {
     }
     const key = date+'\n'+heading+'\n'+line;
     const s = normalize(heading+' '+line);
-    const rank = (target.length ? 12*similarity(target,vector(s)) : 0) + score(s,primary)*5 + score(s,recent) + (/訂正|変更|禁止|必須|基本情報|プロフィール|嗜好|口調|制約/.test(s)?4:0);
+    const rowVector = vector(s);
+    const rank = (target.length ? 12*similarity(target,rowVector) : 0) + score(s,primary)*5 + score(s,recent)*(followup?3:1) + (followup ? 8*similarity(recentTarget,rowVector) : 0) + (/訂正|変更|禁止|必須|基本情報|プロフィール|嗜好|口調|制約/.test(s)?4:0);
     unique.delete(key);
     unique.set(key,{date,heading,line,rank});
   }
   const rows = [...unique.values()];
   if (rows.length<5 || rows.some(r=>r.line.length>800)) return text;
   const picked = new Set();
-  let left=2600;
+  let left=budget;
   const sections = new Set(), dates = new Set();
   function add(r) {
     const section=r.date+'\n'+r.heading;
@@ -110,7 +116,10 @@ function latestFacts(notes) {
   return latest;
 }
 
-function composeMemory(source,query,history,notes,limit) {
+function composeMemory(source,query,history,notes,limit,selectionBudget=2600) {
+  const cap = Math.max(0, Math.min(100000, Number(limit) || 30000));
+  if (!cap) return '';
+  const budget = Math.min(cap, Math.max(2600, Number(selectionBudget) || 2600));
   const latest = latestFacts(notes);
   const current = explicitFact(query);
   if (current) latest.delete(current.key);
@@ -123,7 +132,7 @@ function composeMemory(source,query,history,notes,limit) {
   if (current) used.add(current.key);
   let prefix = '';
   for (const {key,value} of ranked) {
-    if (prefix.length + value.length + 3 > 650) continue;
+    if (prefix.length + value.length + 3 > Math.min(Math.floor(cap/3), budget>2600 ? 1800 : 650)) continue;
     used.add(key);
     prefix+='・'+value+'\n';
   }
@@ -132,7 +141,33 @@ function composeMemory(source,query,history,notes,limit) {
     const field=line.match(/^(.{1,55}?)(?:[=＝:：]|は)/);
     return !field || !used.has(factKey(field[1]));
   }).join('\n') : source;
-  const selected = selectMemory(base,query,history);
-  if (!prefix) return selected;
-  return prefix+selected.slice(0,Math.max(0,limit-prefix.length));
+  const selected = selectMemory(base,query,history,Math.max(1,budget-prefix.length));
+  return (prefix+selected).slice(0,cap);
+}
+
+
+// The automatic mode now favors conversational quality. Only explicit greetings,
+// acknowledgements and thanks start on the lightweight model. Never retry a paid
+// service or silently switch to an unconfigured provider.
+function chooseReplyMode(selected, question, history = [], news = '') {
+  if (selected !== 'gemini') return selected;
+  // Keep the explicit, separately consented public news query in the server's
+  // normal automatic route; do not turn private conversation into a search term.
+  if (news) return 'gemini';
+  const q = question.trim().replace(/[。！？!?！\s]+$/g, '');
+  if (/^(こんにちは|こんばんは|おはよう(?:ございます)?|おやすみ(?:なさい)?|ありがとう(?:ございます)?|どうも|了解(?:です)?|お疲れ(?:さまです|様です)?|はい|うん|ok|thanks|hello|hi)$/i.test(q)) {
+    // Short affirmations can be decisions in a prior conversation.
+    if (!history.length || !/^(はい|うん|了解(?:です)?|ok)$/i.test(q)) return 'quick';
+  }
+  return 'quality';
+}
+function memoryBudgetForMode(mode, configuredLimit = 30000) {
+  const limit = Math.max(2000, Math.min(100000, Number(configuredLimit) || 30000));
+  // Quality conversations and manual GPT handoff retain much more context.
+  return Math.min(limit, ['quick','stream'].includes(mode) ? 5000 : 16000);
+}
+function modelQuestion(question, mode, news = '') {
+  if (!['quality','quick'].includes(mode) || news) return question;
+  // This is a transient model prompt, not a modification of the saved user log.
+  return question + '\n\n【アプリの回答方針】今回の依頼と直近の会話を優先し、代名詞や短い続きの質問では直前の話題を踏まえて回答する。記憶にない事実は作らない。最新情報・価格・製品仕様は実際に確認できた根拠がなければ断定せず、何が未確認か示す。ユーザーに指摘されても迎合せず、根拠を見直す。指定された言語・口調・形式を守り、質問の内容を変えない。';
 }

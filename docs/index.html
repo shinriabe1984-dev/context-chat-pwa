@@ -81,7 +81,7 @@
 
       <div class="composer-area">
         <div class="composer-inner">
-          <div class="engine"><select id="engine" aria-label="回答するAI"><option value="gemini">Gemini（自動）</option><option value="quick">高速固定（Lite）</option><option value="quality">じっくり（Helium）</option><option value="chatgpt">ChatGPT（貼付連携）</option><option value="stream">Flash-Lite（逐次表示）</option><option value="legacy">Gemini（従来）</option></select><button class="chip-toggle" type="button" id="searchToggle" aria-expanded="false" aria-controls="searchBox">検索</button><small id="latency" aria-live="polite"></small></div>
+          <div class="engine"><select id="engine" aria-label="回答するAI"><option value="gemini">Gemini（品質優先・自動）</option><option value="quick">高速固定（Lite）</option><option value="quality">じっくり（Helium）</option><option value="chatgpt">ChatGPT（貼付連携）</option><option value="stream">Flash-Lite（逐次表示）</option><option value="legacy">Gemini（従来）</option></select><button class="chip-toggle" type="button" id="searchToggle" aria-expanded="false" aria-controls="searchBox">検索</button><small id="latency" aria-live="polite"></small></div>
           <div id="searchBox" hidden>
             <form id="publicSearch" target="_blank" rel="noopener noreferrer" action="https://www.google.com/search" method="get">
               <input type="search" id="newsTerm" name="q" aria-label="公開情報の検索語" placeholder="例　Mac mini 発売" maxlength="100" required>
@@ -158,14 +158,14 @@
         <section class="settings-section">
           <h3>2. モデル & マスターコンテキスト</h3>
           <div class="field">
-            <div class="hint">自動では日常会話は Flash-Lite、複雑な分析・実装は Helium を選択します。Helium は時間がかかる場合があります。Apple の一部製品は公式ページを自動参照します。Neon は入力欄の上から AI Studio で開けます。</div>
+            <div class="hint">自動では挨拶など単純な発言のみ Flash-Lite、通常の質問・相談・続きの質問は Helium を優先します。品質優先では関連記憶も広く参照します。Helium は時間がかかる場合があります。Apple の一部製品は公式ページを自動参照します。Neon は入力欄の上から AI Studio で開けます。</div>
           </div>
           <div class="toggle-row">
             <span>『Gemini_Master_Context』を会話へ自動注入</span>
             <input id="cfgUseContext" type="checkbox" />
           </div>
           <label class="toggle-row">
-            <span>関連記憶と即時記憶（高速・逐次表示）</span>
+            <span>関連記憶と即時記憶（自動・品質・高速・逐次表示）</span>
             <input id="cfgRecall" type="checkbox" />
           </label>
           <div class="field">
@@ -265,7 +265,7 @@
   <script src="./db.js?v=8"></script>
   <script src="./markdown.js"></script>
   <script src="./stream.js?v=5"></script>
-  <script src="./memory.js?v=7"></script>
-  <script src="./app.js?v=gemini9"></script>
+  <script src="./memory.js?v=8"></script>
+  <script src="./app.js?v=gemini10"></script>
 </body>
 </html>
