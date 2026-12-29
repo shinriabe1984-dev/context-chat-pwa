@@ -854,3 +854,16 @@ button, input, textarea, select {
 .engine {display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:6px}
 .engine select {background:var(--surface-2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:7px;font:inherit;font-size:14px}
 .engine small {font-size:11px;opacity:.85}
+
+#gptSheet {
+  margin:auto; width:min(94vw,480px); max-height:90dvh; overflow:auto;
+  border:1px solid var(--border); border-radius:18px; padding:16px;
+  background:var(--surface); color:var(--text); font-size:14px;
+}
+#gptSheet::backdrop {background:#0009}
+#gptSheet p {font-size:13px;line-height:1.55;margin:10px 0;color:var(--text-muted)}
+#gptSheet textarea {width:100%;font:inherit;padding:10px;border-radius:10px;color:inherit;
+  background:var(--bg);border:1px solid var(--border);margin:10px 0;resize:vertical}
+#gptSheet .gptRow {display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+#gptSheet .btn {text-decoration:none;font-size:13px;padding:10px}
+#gptSave {width:100%}

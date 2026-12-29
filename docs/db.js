@@ -282,7 +282,35 @@
     });
   }
 
+  // Commit both sides together, including a new thread if needed.
+  async function saveExchange(id, question, answer, scope) {
+    const threadId = id || uid('thr');
+    const now = Date.now();
+    const ts = new Date(now).toISOString(), updatedAt = new Date(now+1).toISOString();
+    const userId = uid('usr');
+    await runTx(['threads','messages','meta'],'readwrite',tx=>{
+      const threads = tx.objectStore('threads');
+      const req = threads.get(threadId);
+      req.onsuccess = ()=>{
+        if (id && !req.result) return tx.abort();
+        const thread = req.result || {id:threadId,title:question.slice(0,36),createdAt:ts};
+        threads.put({...thread,updatedAt});
+        const messages = tx.objectStore('messages');
+        const shared = {threadId,source:'chatgpt_manual',syncStatus:'pending',errorText:''};
+        messages.add({...shared,id:userId,role:'user',model:'',text:question,ts});
+        messages.add({...shared,id:uid('asst'),role:'model',model:'ChatGPT（貼付）',text:answer,ts:updatedAt});
+        if (scope) {
+          const store=tx.objectStore('meta'), key='explicit:'+scope;
+          const read=store.get(key);
+          read.onsuccess=()=>store.put({key,value:[...(read.result?.value||[]),userId].slice(-100)});
+        }
+      };
+    });
+    return threadId;
+  }
+
   window.ContextDB = {
+    saveExchange,
     readNotes,
     open,
     uid,

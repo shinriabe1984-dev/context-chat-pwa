@@ -10,7 +10,7 @@
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
   <link rel="apple-touch-icon" href="./icons/icon-192.png" />
-  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./styles.css?v=8" />
 </head>
 <body>
   <div class="app-shell">
@@ -81,7 +81,7 @@
 
       <div class="composer-area">
         <div class="composer-inner">
-          <div class="engine"><select id="engine" aria-label="回答するAI"><option value="gemini">Gemini（高速）</option><option value="stream">Flash-Lite（逐次表示）</option><option value="legacy">Gemini（従来）</option></select><small id="latency" aria-live="polite"></small></div>
+          <div class="engine"><select id="engine" aria-label="回答するAI"><option value="gemini">Gemini（高速）</option><option value="chatgpt">ChatGPT（貼付連携）</option><option value="stream">Flash-Lite（逐次表示）</option><option value="legacy">Gemini（従来）</option></select><small id="latency" aria-live="polite"></small></div>
           <details id="neonPanel" style="margin:5px 0;font-size:13px">
             <summary style="cursor:pointer">Neon・Colab を使う</summary>
             <p>入力文だけをコピーし、別画面に貼り付けてください。履歴・記憶は自動送信されません。Pro アカウントで API キー未選択のまま利用してください。</p>
@@ -236,12 +236,29 @@
     </div>
   </div>
 
+  <dialog id="gptSheet" aria-labelledby="gptTitle">
+    <div class="gptRow"><strong id="gptTitle">ChatGPT に渡す</strong><button class="btn" id="gptClose">閉じる</button></div>
+    <p>必要な情報だけ選び、コピーして ChatGPT に貼り付けてください。自動送信はありません。</p>
+    <div class="gptRow">
+      <label><input type="checkbox" id="gptRecent"> 直近の会話</label>
+      <label><input type="checkbox" id="gptMemory"> 端末の記憶</label>
+    </div>
+    <textarea id="gptPreview" readonly rows="5" aria-label="コピーする内容"></textarea>
+    <div class="gptRow">
+      <button class="btn" id="gptCopy">① コピー</button>
+      <a class="btn primary" href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer" id="gptOpen">② ChatGPT を開く ↗</a>
+    </div>
+    <p id="gptNotice" role="status"></p>
+    <textarea id="gptAnswer" rows="4" aria-label="ChatGPTの回答" placeholder="戻ってきたら回答をここに貼り付け"></textarea>
+    <p>保存した質問と回答は会話履歴に入り、通常の Drive 同期・Gemini 要約の対象になります。</p>
+    <button class="btn primary" id="gptSave">③ 質問と回答を会話に保存</button>
+  </dialog>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-  <script src="./db.js?v=7"></script>
+  <script src="./db.js?v=8"></script>
   <script src="./markdown.js"></script>
   <script src="./stream.js?v=5"></script>
   <script src="./memory.js?v=7"></script>
-  <script src="./app.js?v=gemini7"></script>
+  <script src="./app.js?v=gemini8"></script>
 </body>
 </html>
