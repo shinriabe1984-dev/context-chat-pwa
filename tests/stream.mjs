@@ -1,0 +1,24 @@
+import assert from 'node:assert/strict';
+import worker from '../relay/worker.mjs';
+globalThis.window={};
+await import('../docs/stream.js');
+const url='https://chat.example.workers.dev/chat',secret='k'.repeat(32);
+const origin='https://shinriabe1984-dev.github.io';
+const env={CHAT_SECRET:secret,GEMINI_API_KEY:'mock'};
+const body={text:'test',context:'',messages:[]};
+const event=(text,last=false)=>'data: '+JSON.stringify({candidates:[{content:{parts:[{text:'hidden',thought:true},{text}]},finishReason:last?'STOP':undefined}]})+'\r\n\r\n';
+let truncated=false;
+globalThis.fetch=async(u,o)=>{
+  if(String(u)===url)return worker.fetch(new Request(u,{...o,headers:{...o.headers,Origin:origin}}),env);
+  assert.equal(o.headers['x-goog-api-key'],'mock');
+  assert(!o.body.includes(secret));
+  const bytes=new TextEncoder().encode(event('先頭')+(truncated?'':event('末尾',true)));
+  return new Response(new ReadableStream({start(c){for(const b of bytes)c.enqueue(Uint8Array.of(b));c.close()}}));
+};
+const chunks=[];
+assert.equal(await window.streamFlash(url,secret,body,t=>chunks.push(t)),'先頭末尾');
+assert.deepEqual(chunks,['先頭','先頭末尾']);
+await assert.rejects(window.streamFlash(url,'z'.repeat(32),body,()=>{}),/401/);
+truncated=true;
+await assert.rejects(window.streamFlash(url,secret,body,()=>{}),/中断/);
+console.log('stream tests passed');

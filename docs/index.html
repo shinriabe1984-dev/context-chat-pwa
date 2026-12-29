@@ -81,12 +81,17 @@
 
       <div class="composer-area">
         <div class="composer-inner">
-          <div class="engine"><select id="engine" aria-label="回答するAI"><option value="gemini">Gemini（高速）</option><option value="legacy">Gemini（従来）</option></select><small id="latency" aria-live="polite"></small></div>
+          <div class="engine"><select id="engine" aria-label="回答するAI"><option value="gemini">Gemini（高速）</option><option value="stream">Flash-Lite（逐次表示）</option><option value="legacy">Gemini（従来）</option></select><small id="latency" aria-live="polite"></small></div>
           <details id="neonPanel" style="margin:5px 0;font-size:13px">
-            <summary style="cursor:pointer">Neon を使う（AI Studio）</summary>
+            <summary style="cursor:pointer">Neon・Colab を使う</summary>
             <p>入力文だけをコピーし、別画面に貼り付けてください。履歴・記憶は自動送信されません。Pro アカウントで API キー未選択のまま利用してください。</p>
             <button type="button" class="chip-toggle" id="copyDraft">入力文をコピー</button>
             <a style="color:inherit;margin-left:8px" href="https://aistudio.google.com/prompts/new_chat?model=gemini-4-neon" target="_blank" rel="noopener noreferrer">Neon を開く ↗</a>
+            <hr>
+            <p>Colab で会話を検索できます。書き出すのはこの会話の本文だけです。機密情報を含む場合はアップロードしないでください。</p>
+            <button type="button" class="chip-toggle" id="exportForColab">会話を書き出す</button>
+            <a style="color:inherit" href="https://colab.research.google.com/github/shinriabe1984-dev/context-chat-pwa/blob/main/notebooks/ContextSearch.ipynb" target="_blank" rel="noopener noreferrer">Colab を開く ↗</a>
+            <label style="display:block">検索結果を下書きへ<input id="loadExcerpt" type="file" accept=".txt" style="max-width:100%"></label>
           </details>
           <div class="composer-tools">
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
@@ -129,11 +134,16 @@
               <input id="cfgApiToken" type="password" placeholder="GASのAPI_TOKENと同じ文字列" autocomplete="off" />
               <button id="btnToggleToken" class="btn" type="button">表示</button>
             </div>
-            <div class="hint">URLとトークンはこの端末のブラウザ内のみに保存されます。各社のAPIキーはGAS側だけに置くので端末には保存しません。</div>
+            <div class="hint">URLとトークンはこの端末のブラウザ内のみに保存されます。Gemini の API キーは端末には保存しません。</div>
           </div>
           <div class="btn-row">
             <button id="btnPing" class="btn primary" type="button">接続テスト（Ping）</button>
           </div>
+          <details><summary>逐次表示の設定（任意）</summary><a style="color:inherit" href="https://github.com/shinriabe1984-dev/context-chat-pwa/tree/main/relay" target="_blank" rel="noopener noreferrer">中継の設定手順 ↗</a>
+          <p>自分の無料 Workers 専用です。質問・直近履歴・有効な記憶を中継します。Gemini キーと GAS トークンはここに入力しないでください。</p>
+          <div class="field"><label for="relayUrl">中継 URL</label><input id="relayUrl" type="url" placeholder="https://名前.サブドメイン.workers.dev/chat"></div>
+          <div class="field"><label for="relayPass">専用パスフレーズ（端末保存）</label><input id="relayPass" type="password" autocomplete="off"></div>
+          </details>
           <div id="pingResult" class="diag-box"></div>
         </section>
 
@@ -225,6 +235,7 @@
 
   <script src="./db.js"></script>
   <script src="./markdown.js"></script>
-  <script src="./app.js?v=gemini4"></script>
+  <script src="./stream.js?v=5"></script>
+  <script src="./app.js?v=gemini5"></script>
 </body>
 </html>

@@ -92,6 +92,7 @@
   async function init() {
     applyTheme();
     bindEvents();
+    if(settings.relayUrl && settings.relayPass && settings.streamPreferred) $('engine').value='stream';
     registerServiceWorker();
     await requestStoragePersistence(false);
     await window.ContextDB.open();
@@ -615,7 +616,9 @@
     appendTypingIndicator();
 
     const provider = 'gemini';
-    const fast = $('engine').value === 'gemini';
+    const streaming = $('engine').value === 'stream';
+    const fast = $('engine').value !== 'legacy';
+    let firstTime='';
     const threadId = userMsg.threadId;
     const useContext = Boolean(settings.useContext);
     const connection = [settings.gasUrl,settings.apiToken];
@@ -624,11 +627,33 @@
     $('engine').disabled = true;
     $('latency').textContent = '応答待ち…';
     try {
-      const thread = await window.ContextDB.getThread(threadId);
-      const cache = fast && useContext ? await fastContext() : null;
+      const [thread,cache] = await Promise.all([streaming ? null : window.ContextDB.getThread(threadId),
+        fast && useContext ? fastContext() : null]);
       if (settings.gasUrl !== connection[0] || settings.apiToken !== connection[1]) throw Error('接続設定が変更されました');
       const cachedRequest = fast && (!useContext || cache);
-      const res = await callGas(cachedRequest ? 'fastChatV1' : 'chat', {
+      let res;
+      if(streaming) {
+        if(!settings.relayUrl || !settings.relayPass || settings.relayPass===settings.apiToken) throw Error('設定で専用の中継 URL とパスフレーズを登録してください');
+        if(useContext && !cache) throw Error('記憶の取得に失敗しました。高速モードで再試行してください');
+        const text=await window.streamFlash(settings.relayUrl,settings.relayPass,{
+          text:userMsg.text,messages:priorHistory,context:cache?.text||''
+        },partial=>{
+          if(!firstTime)firstTime='初字 '+((performance.now()-sentAt)/1000).toFixed(1)+'秒';
+          $('latency').textContent=firstTime+'・生成中';
+          const row=$('typingRow');
+          if(!row || threadId!==currentThreadId)return;
+          const box=el.messagesScroll;
+          const follow=box.scrollHeight-box.scrollTop-box.clientHeight<120;
+          row.className='msg-row model';
+          if(!row.querySelector('.msg-bubble')){
+            const bubble=document.createElement('div');bubble.className='msg-bubble';
+            bubble.style.whiteSpace='pre-wrap';row.replaceChildren(bubble);
+          }
+          row.firstChild.textContent=partial;
+          if(follow)scrollToBottom();
+        });
+        res={provider,assistantMessage:{text,model:'gemini-flash-lite-latest'}};
+      } else res = await callGas(cachedRequest ? 'fastChatV1' : 'chat', {
         ...(cachedRequest ? {provider,contextText:cache?.text || ''} : {}),
         threadId,
         threadTitle: thread ? thread.title : userMsg.text.slice(0, 36),
@@ -689,7 +714,7 @@
       el.btnSend.disabled = false;
       if (latest) {
         appendLatest(latest);
-        $('latency').textContent = '全体 ' + ((performance.now()-sentAt)/1000).toFixed(1) + '秒' +
+        $('latency').textContent = (firstTime?firstTime+' / ':'')+'全体 ' + ((performance.now()-sentAt)/1000).toFixed(1) + '秒' +
           (Number.isFinite(aiMs) ? ' / AI ' + (aiMs/1000).toFixed(1) + '秒' : '');
       } else renderMessages();
       await reloadThreads();
@@ -822,6 +847,8 @@
 
   /* ---------------- 設定モーダル ---------------- */
   function openSettings() {
+    $('relayUrl').value=settings.relayUrl||'';
+    $('relayPass').value=settings.relayPass||'';
     el.cfgGasUrl.value = settings.gasUrl || '';
     el.cfgApiToken.value = settings.apiToken || '';
     el.cfgUseContext.checked = Boolean(settings.useContext);
@@ -848,6 +875,9 @@
   function readSettingsFormIntoState() {
     const previous = settings;
     settings = {
+      relayUrl:$('relayUrl').value.trim(),
+      relayPass:$('relayPass').value.trim(),
+      streamPreferred:previous.streamPreferred,
       gasUrl: el.cfgGasUrl.value.trim(),
       apiToken: el.cfgApiToken.value.trim(),
       useContext: el.cfgUseContext.checked,
@@ -1064,7 +1094,26 @@
       if (text) copyText(text);
       else showToast('先に質問を入力してください');
     };
+    $('exportForColab').onclick=()=>{
+      if(!currentMessages.length)return showToast('会話が空です');
+      const msgs=currentMessages.map(({role,text})=>({role,text}));
+      downloadBlob(new Blob([JSON.stringify(msgs)],{type:'application/json'}),'ContextSearch.json');
+    };
+    $('loadExcerpt').onchange=async e=>{
+      const f=e.target.files[0];e.target.value='';
+      if(!f)return;
+      if(f.size>50000)return showToast('50KB以下のテキストを指定してください');
+      el.composerInput.value+='\n'+await f.text();autoResizeTextarea();showToast('下書きに追加しました。内容を確認して送信してください');
+    };
     $('engine').onchange = () => {
+      settings.streamPreferred=$('engine').value==='stream';
+      saveSettingsToLocal();
+      if(settings.streamPreferred && (!settings.relayUrl || !settings.relayPass)){
+        $('engine').value='gemini';
+        settings.streamPreferred=false;
+        saveSettingsToLocal();
+        showToast('逐次表示は中継設定後に使えます。現在は高速モードです');
+      }
       $('latency').textContent = '';
     };
     el.btnSend.addEventListener('click', handleSend);

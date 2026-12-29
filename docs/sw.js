@@ -1,12 +1,13 @@
 /* Service Worker: App Shell キャッシュ（オフライン起動OK・GAS通信は除外） */
-const CACHE_NAME = 'gemini-ctx-pwa-v4';
+const CACHE_NAME = 'gemini-ctx-pwa-v5';
 const APP_SHELL = [
   './',
   './index.html',
   './styles.css',
   './db.js',
+  './stream.js?v=5',
   './markdown.js',
-  './app.js?v=gemini4',
+  './app.js?v=gemini5',
   './manifest.json',
   './icons/icon-192.png',
   './icons/icon-512.png',
