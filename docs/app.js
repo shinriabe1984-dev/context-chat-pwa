@@ -581,8 +581,9 @@
     const bytes = new TextEncoder().encode(JSON.stringify([settings.gasUrl,settings.apiToken,settings.maxContextChars]));
     return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))).join('.');
   }
-  function refreshContextCache(feedback) {
-    if (!refreshJob) refreshJob = fetchContext(feedback).finally(() => {refreshJob = null;});
+  function refreshContextCache(feedback, force = feedback) {
+    if (force && refreshJob) return refreshJob.then(() => refreshContextCache(feedback, true));
+    if (!refreshJob) refreshJob = fetchContext(feedback,force).finally(() => {refreshJob = null;});
     return refreshJob;
   }
   async function fastContext() {
@@ -630,13 +631,17 @@
       const [thread,cache] = await Promise.all([streaming ? null : window.ContextDB.getThread(threadId),
         fast && useContext ? fastContext() : null]);
       if (settings.gasUrl !== connection[0] || settings.apiToken !== connection[1]) throw Error('接続設定が変更されました');
+      const source = cache?.text || '';
+      const memory = settings.recall !== false && window.selectMemory
+        ? window.selectMemory(source,userMsg.text,priorHistory) : source;
+      if (source) el.contextMetaHint.textContent = '参照 ' + memory.length + ' / ' + source.length + '字';
       const cachedRequest = fast && (!useContext || cache);
       let res;
       if(streaming) {
         if(!settings.relayUrl || !settings.relayPass || settings.relayPass===settings.apiToken) throw Error('設定で専用の中継 URL とパスフレーズを登録してください');
         if(useContext && !cache) throw Error('記憶の取得に失敗しました。高速モードで再試行してください');
         const text=await window.streamFlash(settings.relayUrl,settings.relayPass,{
-          text:userMsg.text,messages:priorHistory,context:cache?.text||''
+          text:userMsg.text,messages:priorHistory,context:memory
         },partial=>{
           if(!firstTime)firstTime='初字 '+((performance.now()-sentAt)/1000).toFixed(1)+'秒';
           $('latency').textContent=firstTime+'・生成中';
@@ -654,7 +659,7 @@
         });
         res={provider,assistantMessage:{text,model:'gemini-flash-lite-latest'}};
       } else res = await callGas(cachedRequest ? 'fastChatV1' : 'chat', {
-        ...(cachedRequest ? {provider,contextText:cache?.text || ''} : {}),
+        ...(cachedRequest ? {provider,contextText:memory} : {}),
         threadId,
         threadTitle: thread ? thread.title : userMsg.text.slice(0, 36),
         messages: priorHistory,
@@ -797,7 +802,7 @@
     }
   }
 
-  async function fetchContext(showFeedback) {
+  async function fetchContext(showFeedback, force) {
     if (!isConfigured()) {
       if (showFeedback) showToast('先に GAS URL とトークンを設定してください');
       return;
@@ -808,9 +813,14 @@
     }
     try {
       const scope = await cacheScope();
-      const res = await callGas('getContext', { maxContextChars: Number(settings.maxContextChars) || 30000 });
+      const previous = contextCache?.scope === scope ? contextCache : null;
+      const version = !force && previous?.version;
+      const res = await callGas('getContext', { maxContextChars: Number(settings.maxContextChars) || 30000,
+        ...(version ? {version} : {}) });
       if (scope !== await cacheScope()) return;
-      contextCache = {scope,
+      if (res.unchanged && (!version || res.version !== version)) throw Error('記憶の版が一致しません');
+      if (!res.unchanged && typeof res.text !== 'string') throw Error('記憶を読み込めませんでした');
+      contextCache = res.unchanged ? {...previous, fetchedAt:new Date().toISOString()} : {scope, version:res.version,
         text: res.text || '',
         charCount: res.charCount || 0,
         returnedCharCount: res.returnedCharCount || 0,
@@ -840,7 +850,7 @@
       if (c.supported && c.type !== 'wifi' && c.type !== 'ethernet') return;
     }
     const last = contextCache && contextCache.fetchedAt ? new Date(contextCache.fetchedAt).getTime() : 0;
-    if (Date.now() - last > 30 * 60 * 1000) {
+    if (Date.now() - last > 25 * 60 * 1000) {
       refreshContextCache(false);
     }
   }
@@ -851,6 +861,7 @@
     $('relayPass').value=settings.relayPass||'';
     el.cfgGasUrl.value = settings.gasUrl || '';
     el.cfgApiToken.value = settings.apiToken || '';
+    $('cfgRecall').checked = settings.recall !== false;
     el.cfgUseContext.checked = Boolean(settings.useContext);
     el.cfgMaxContextChars.value = settings.maxContextChars || 30000;
     el.cfgMaxHistory.value = settings.maxHistoryMessages || 24;
@@ -880,6 +891,7 @@
       streamPreferred:previous.streamPreferred,
       gasUrl: el.cfgGasUrl.value.trim(),
       apiToken: el.cfgApiToken.value.trim(),
+      recall: $('cfgRecall').checked,
       useContext: el.cfgUseContext.checked,
       maxContextChars: Math.max(2000, parseInt(el.cfgMaxContextChars.value, 10) || 30000),
       maxHistoryMessages: Math.max(2, parseInt(el.cfgMaxHistory.value, 10) || 24),
@@ -936,7 +948,7 @@
         '・追記セクション数: ' + (res.summaryAdded || 0) + '件（スキップ: ' + (res.skippedNoNew || 0) + '）\n' +
         '・更新対象日: ' + ((res.updatedDates && res.updatedDates.length) ? res.updatedDates.join(', ') : 'なし') + '\n' +
         '・Master Context 文字数: ' + ((res.contextCharCount || 0).toLocaleString()) + '字';
-      await refreshContextCache(false);
+      await refreshContextCache(false,true);
     } catch (err) {
       el.syncDiag.className = 'diag-box show err';
       el.syncDiag.textContent = '✗ 要約エラー: ' + err.message;
@@ -1153,6 +1165,7 @@
       });
     }
 
+    el.composerInput.addEventListener('focus', maybeRefreshContextCache);
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') {
         updateUIStatus();

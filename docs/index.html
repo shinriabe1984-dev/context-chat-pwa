@@ -157,6 +157,10 @@
             <span>『Gemini_Master_Context』を会話へ自動注入</span>
             <input id="cfgUseContext" type="checkbox" />
           </div>
+          <label class="toggle-row">
+            <span>端末で関連記憶を選ぶ（高速・逐次表示）</span>
+            <input id="cfgRecall" type="checkbox" />
+          </label>
           <div class="field">
             <label for="cfgMaxContextChars">コンテキスト注入の最大文字数</label>
             <input id="cfgMaxContextChars" type="number" min="2000" max="100000" step="1000" />
@@ -236,6 +240,7 @@
   <script src="./db.js"></script>
   <script src="./markdown.js"></script>
   <script src="./stream.js?v=5"></script>
-  <script src="./app.js?v=gemini5"></script>
+  <script src="./memory.js?v=6"></script>
+  <script src="./app.js?v=gemini6"></script>
 </body>
 </html>
