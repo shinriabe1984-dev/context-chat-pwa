@@ -549,6 +549,8 @@
       .map((m) => ({ role: m.role, text: m.text }));
 
     // まず端末 IndexedDB に即時保存（ゼロロス）
+    const note = settings.useContext && settings.recall!==false && isConfigured() &&
+      window.explicitFact?.(text) ? await noteScope() : null;
     const userMsg = await window.ContextDB.addMessage({
       threadId: currentThreadId,
       role: 'user',
@@ -556,7 +558,8 @@
       ts: new Date().toISOString(),
       source: 'pwa_chat',
       syncStatus: 'pending'
-    });
+    },note);
+    if (note) showToast('端末に記憶しました');
     currentMessages.push(userMsg);
     appendLatest(userMsg);
     // Start the request before scanning the local message store.
@@ -577,8 +580,10 @@
   }
 
   let refreshJob = null;
-  async function cacheScope() {
-    const bytes = new TextEncoder().encode(JSON.stringify([settings.gasUrl,settings.apiToken,settings.maxContextChars]));
+  const noteScope = () => scopeHash([settings.gasUrl,settings.apiToken]);
+  const cacheScope = () => scopeHash([settings.gasUrl,settings.apiToken,settings.maxContextChars]);
+  async function scopeHash(fields) {
+    const bytes = new TextEncoder().encode(JSON.stringify(fields));
     return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))).join('.');
   }
   function refreshContextCache(feedback, force = feedback) {
@@ -628,12 +633,14 @@
     $('engine').disabled = true;
     $('latency').textContent = '応答待ち…';
     try {
-      const [thread,cache] = await Promise.all([streaming ? null : window.ContextDB.getThread(threadId),
-        fast && useContext ? fastContext() : null]);
+      const [thread,cache,notes] = await Promise.all([streaming ? null : window.ContextDB.getThread(threadId),
+        fast && useContext ? fastContext() : null,
+        fast && useContext && settings.recall!==false && window.ContextDB.readNotes
+          ? noteScope().then(window.ContextDB.readNotes).catch(()=>[]) : []]);
       if (settings.gasUrl !== connection[0] || settings.apiToken !== connection[1]) throw Error('接続設定が変更されました');
       const source = cache?.text || '';
-      const memory = settings.recall !== false && window.selectMemory
-        ? window.selectMemory(source,userMsg.text,priorHistory) : source;
+      const memory = cache && settings.recall !== false && window.composeMemory
+        ? window.composeMemory(source,userMsg.text,priorHistory,notes,Number(settings.maxContextChars)||30000) : source;
       if (source) el.contextMetaHint.textContent = '参照 ' + memory.length + ' / ' + source.length + '字';
       const cachedRequest = fast && (!useContext || cache);
       let res;
@@ -802,6 +809,16 @@
     }
   }
 
+  async function previewMemory() {
+    const scope = await noteScope();
+    const notes = await window.ContextDB.readNotes(scope).catch(()=>[]);
+    if (scope !== await noteScope() || el.contextPreview.classList.contains('hidden')) return;
+    const values = [...window.latestFacts(notes).values()].reverse();
+    el.contextPreview.textContent = ['【端末の即時記憶・最新の値】',
+      ...(values.length ? values : ['（未登録）']), '', '【長期記憶のキャッシュ】',
+      contextCache?.text || '（空）'].join('\n');
+  }
+
   async function fetchContext(showFeedback, force) {
     if (!isConfigured()) {
       if (showFeedback) showToast('先に GAS URL とトークンを設定してください');
@@ -833,7 +850,7 @@
       await window.ContextDB.setMeta('masterContextCache', contextCache);
       await updateUIStatus();
       if (!el.contextPreview.classList.contains('hidden')) {
-        el.contextPreview.textContent = contextCache.text || '（空）';
+        previewMemory();
       }
       if (showFeedback) {
         showToast('コンテキストを更新しました（' + contextCache.charCount.toLocaleString() + '字）');
@@ -901,6 +918,9 @@
       enterToSend: el.cfgEnterToSend.checked
     };
     if (['gasUrl','apiToken','maxContextChars'].some(k => settings[k] !== previous[k])) contextCache = null;
+    el.contextPreview.textContent = '';
+    el.contextPreview.classList.add('hidden');
+    el.btnTogglePreview.textContent = 'キャッシュを表示';
     saveSettingsToLocal();
     applyTheme();
     updateUIStatus();
@@ -1057,7 +1077,8 @@
     el.btnTogglePreview.addEventListener('click', () => {
       const isHidden = el.contextPreview.classList.contains('hidden');
       if (isHidden) {
-        el.contextPreview.textContent = (contextCache && contextCache.text) ? contextCache.text : '（まだ取得されていません）';
+        el.contextPreview.textContent = '読み込み中…';
+        previewMemory();
         el.contextPreview.classList.remove('hidden');
         el.btnTogglePreview.textContent = 'キャッシュを閉じる';
       } else {

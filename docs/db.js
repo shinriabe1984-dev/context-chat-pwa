@@ -107,7 +107,7 @@
     });
   }
 
-  async function addMessage(msg) {
+  async function addMessage(msg, noteScope) {
     const record = {
       id: msg.id || uid(msg.role === 'model' ? 'asst' : 'usr'),
       threadId: msg.threadId,
@@ -119,8 +119,17 @@
       syncStatus: msg.syncStatus || 'pending', // 'pending' | 'synced' | 'error'
       errorText: msg.errorText || ''
     };
-    await runTx(['messages', 'threads'], 'readwrite', (tx) => {
+    await runTx(['messages', 'threads', 'meta'], 'readwrite', (tx) => {
       tx.objectStore('messages').put(record);
+      if (noteScope && record.role==='user') {
+        const store=tx.objectStore('meta');
+        const key='explicit:'+noteScope;
+        const req=store.get(key);
+        req.onsuccess=()=>{
+          const ids=req.result?.value || [];
+          store.put({key,value:[...ids,record.id].slice(-100)});
+        };
+      }
       const tStore = tx.objectStore('threads');
       const tReq = tStore.get(record.threadId);
       tReq.onsuccess = () => {
@@ -260,7 +269,21 @@
     };
   }
 
+  async function readNotes(scope) {
+    const ids=await getMeta('explicit:'+scope);
+    if (!ids?.length) return [];
+    return runTx(['messages'],'readonly',tx=>{
+      const rows=[];
+      ids.forEach((id,i)=>{
+        const req=tx.objectStore('messages').get(id);
+        req.onsuccess=()=>{rows[i]=req.result;};
+      });
+      return rows;
+    });
+  }
+
   window.ContextDB = {
+    readNotes,
     open,
     uid,
     createThread,

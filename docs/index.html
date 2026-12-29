@@ -158,10 +158,11 @@
             <input id="cfgUseContext" type="checkbox" />
           </div>
           <label class="toggle-row">
-            <span>端末で関連記憶を選ぶ（高速・逐次表示）</span>
+            <span>関連記憶と即時記憶（高速・逐次表示）</span>
             <input id="cfgRecall" type="checkbox" />
           </label>
           <div class="field">
+            <div class="hint">「覚えて：案件Aの納期は金曜」「訂正：案件Aの納期は月曜」のように同じ項目名で指定。同じ接続先の別チャットでも端末内の直近100件から参照します。通常のログ同期も対象です。秘密情報は入力しないでください。</div>
             <label for="cfgMaxContextChars">コンテキスト注入の最大文字数</label>
             <input id="cfgMaxContextChars" type="number" min="2000" max="100000" step="1000" />
           </div>
@@ -237,10 +238,10 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-  <script src="./db.js"></script>
+  <script src="./db.js?v=7"></script>
   <script src="./markdown.js"></script>
   <script src="./stream.js?v=5"></script>
-  <script src="./memory.js?v=6"></script>
-  <script src="./app.js?v=gemini6"></script>
+  <script src="./memory.js?v=7"></script>
+  <script src="./app.js?v=gemini7"></script>
 </body>
 </html>
